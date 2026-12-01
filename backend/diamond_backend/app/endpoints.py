@@ -11,6 +11,7 @@ from diamond_backend.app.utils.data_prep import (
     endpoint_initialization_status,
     globus_compute_wrapped_run,
     load_accounts_partitions,
+    refresh_endpoint_status,
     refresh_managed_endpoints,
     register_endpoint,
 )
@@ -32,6 +33,23 @@ def diamond_refresh_managed_endpoints():
     globus_compute_client = initialize_globus_compute_client()
     refresh_managed_endpoints(globus_compute_client, identity_id, g_database, logger)
     return jsonify({"status": "success"}), 200
+
+
+@app.route("/api/refresh_endpoint/<endpoint_uuid>", methods=["POST"])
+@authenticated
+def diamond_refresh_endpoint(endpoint_uuid: str):
+    """Refresh the status of one of the user's managed endpoints"""
+    identity_id = request.cookies.get("primary_identity")
+    globus_compute_client = initialize_globus_compute_client()
+    endpoint_status = refresh_endpoint_status(
+        globus_compute_client,
+        identity_id,
+        endpoint_uuid,
+        g_database,
+    )
+    return jsonify(
+        {"endpoint_uuid": endpoint_uuid, "endpoint_status": endpoint_status}
+    ), 200
 
 
 @app.route("/api/load_accounts_partitions", methods=["POST"])

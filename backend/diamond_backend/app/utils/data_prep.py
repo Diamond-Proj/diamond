@@ -8,6 +8,7 @@ from globus_compute_sdk.errors import TaskPending
 from globus_sdk import ComputeAPIError
 
 from diamond_backend.app.database.data_manager import Database
+from diamond_backend.app.errors import InternalError
 from diamond_backend.app.utils.config_loader import load_partitions
 from diamond_backend.app.utils.functions import get_machine_metadata
 from diamond_backend.app.utils.host_machine_mapping import resolve_host
@@ -217,6 +218,31 @@ def refresh_managed_endpoints(
             endpoint_uuid=endpoint.endpoint_uuid,
             endpoint_status=endpoint_status,
         )
+
+
+def refresh_endpoint_status(
+    globus_compute_client: GlobusComputeClient,
+    identity_id,
+    endpoint_uuid,
+    database,
+) -> str:
+    """Re-read one managed endpoint's status from Globus Compute and save it."""
+    try:
+        endpoint_status = globus_compute_client.get_endpoint_status(
+            endpoint_uuid=endpoint_uuid
+        )["status"]
+    except Exception as e:
+        logger.error(f"Error getting endpoint status for endpoint {endpoint_uuid}: {e}")
+        raise InternalError(f"Failed to refresh endpoint {endpoint_uuid}")
+    endpoint = database.update_endpoint_status(
+        identity_id=identity_id,
+        endpoint_uuid=endpoint_uuid,
+        endpoint_status=endpoint_status,
+    )
+    logger.info(
+        f"Endpoint {endpoint.endpoint_name} ({endpoint_uuid}) status: {endpoint_status}"
+    )
+    return endpoint_status
 
 
 def _get_endpoint_machine_metadata(
