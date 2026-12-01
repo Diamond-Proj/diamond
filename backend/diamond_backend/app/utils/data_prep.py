@@ -197,29 +197,6 @@ def register_endpoint(
     )
 
 
-def refresh_managed_endpoints(
-    globus_compute_client: GlobusComputeClient, identity_id, database, logger
-):
-    """Re-read the status of the user's managed endpoints from Globus Compute."""
-    logger.info(f"Refreshing managed endpoints for user: {identity_id}")
-    for endpoint in database.get_managed_endpoints(identity_id=identity_id):
-        try:
-            endpoint_status = globus_compute_client.get_endpoint_status(
-                endpoint_uuid=endpoint.endpoint_uuid
-            )["status"]
-        except Exception as e:
-            logger.error(
-                f"Error getting endpoint status for endpoint {endpoint.endpoint_name}: {e}"
-            )
-            continue
-        logger.info(f"Endpoint {endpoint.endpoint_name} status: {endpoint_status}")
-        database.update_endpoint_status(
-            identity_id=identity_id,
-            endpoint_uuid=endpoint.endpoint_uuid,
-            endpoint_status=endpoint_status,
-        )
-
-
 def refresh_endpoint_status(
     globus_compute_client: GlobusComputeClient,
     identity_id,

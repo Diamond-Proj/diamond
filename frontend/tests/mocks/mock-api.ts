@@ -305,10 +305,6 @@ export async function mockEndpointsPageApi(page: Page) {
     await json(route, details);
   });
 
-  await page.route('**/api/refresh_managed_endpoints', async (route) => {
-    await json(route, { status: 'success' });
-  });
-
   await page.route('**/api/refresh_endpoint/**', async (route) => {
     await json(route, {
       endpoint_uuid: 'endpoint-ui-gpu',

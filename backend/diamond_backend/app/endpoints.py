@@ -12,7 +12,6 @@ from diamond_backend.app.utils.data_prep import (
     globus_compute_wrapped_run,
     load_accounts_partitions,
     refresh_endpoint_status,
-    refresh_managed_endpoints,
     register_endpoint,
 )
 from diamond_backend.app.utils.decorators import authenticated
@@ -23,16 +22,6 @@ from diamond_backend.app.utils.functions import (
 from diamond_backend.app.utils.login_flow import initialize_globus_compute_client
 
 logger = logging.getLogger(__name__)
-
-
-@app.route("/api/refresh_managed_endpoints", methods=["POST"])
-@authenticated
-def diamond_refresh_managed_endpoints():
-    """Refresh the status of the user's managed endpoints"""
-    identity_id = request.cookies.get("primary_identity")
-    globus_compute_client = initialize_globus_compute_client()
-    refresh_managed_endpoints(globus_compute_client, identity_id, g_database, logger)
-    return jsonify({"status": "success"}), 200
 
 
 @app.route("/api/refresh_endpoint/<endpoint_uuid>", methods=["POST"])

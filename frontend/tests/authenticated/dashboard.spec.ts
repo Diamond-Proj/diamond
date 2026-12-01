@@ -457,18 +457,6 @@ test.describe('Authenticated UI regression', () => {
     await expect(page.getByRole('button', { name: /^Add$/ })).toBeVisible();
   });
 
-  test('endpoints refresh prepares endpoint metadata', async ({ page }) => {
-    await mockEndpointsPageApi(page);
-    await page.goto('/endpoints');
-
-    await page.getByRole('button', { name: /Refresh Endpoints/i }).click();
-
-    await expect(page.getByText('Endpoint data ready')).toBeVisible();
-    await expect(
-      page.getByText('Endpoint data preparation complete.')
-    ).toBeVisible();
-  });
-
   test('refreshing a managed endpoint card prepares only that endpoint', async ({
     page
   }) => {
@@ -509,6 +497,9 @@ test.describe('Authenticated UI regression', () => {
       .click();
 
     await expect(page.getByText('Endpoint data ready')).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /Refresh Endpoints/i })
+    ).toHaveCount(0);
     expect(refreshedEndpoints).toEqual(['endpoint-ui-gpu']);
     expect(preparedEndpoints).toEqual(['endpoint-ui-gpu']);
   });
