@@ -309,6 +309,13 @@ export async function mockEndpointsPageApi(page: Page) {
     await json(route, { status: 'success' });
   });
 
+  await page.route('**/api/refresh_endpoint/**', async (route) => {
+    await json(route, {
+      endpoint_uuid: 'endpoint-ui-gpu',
+      endpoint_status: 'online'
+    });
+  });
+
   await page.route('**/api/load_accounts_partitions', async (route) => {
     await json(route, { status: 'success' });
   });

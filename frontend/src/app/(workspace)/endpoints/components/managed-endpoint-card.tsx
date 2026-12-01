@@ -1,6 +1,6 @@
 'use client';
 
-import { Activity, Loader2, Server, X } from 'lucide-react';
+import { Activity, Loader2, RefreshCw, Server, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 
@@ -26,13 +26,17 @@ interface ManagedEndpointCardProps {
   endpointDetail?: EndpointDetail;
   isManaging: boolean;
   onRemove: () => void;
+  isRefreshing: boolean;
+  onRefresh: () => void;
 }
 
 export function ManagedEndpointCard({
   endpoint,
   endpointDetail,
   isManaging,
-  onRemove
+  onRemove,
+  isRefreshing,
+  onRefresh
 }: ManagedEndpointCardProps) {
   const isOnline = endpointDetail?.endpoint_status === 'online';
 
@@ -102,25 +106,46 @@ export function ManagedEndpointCard({
             </div>
           </div>
 
-          <Button
-            onClick={onRemove}
-            disabled={isManaging}
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer gap-2 text-slate-600 transition-all hover:bg-red-50 hover:text-red-600 dark:text-slate-300 dark:hover:bg-red-900/20 dark:hover:text-red-400"
-          >
-            {isManaging ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Removing...
-              </>
-            ) : (
-              <>
-                <X className="h-4 w-4" />
-                Remove
-              </>
-            )}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              onClick={onRefresh}
+              disabled={isRefreshing || !endpointDetail}
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer gap-2 text-slate-600 transition-all dark:text-slate-300"
+            >
+              {isRefreshing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Refreshing...
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" />
+                  Refresh endpoint
+                </>
+              )}
+            </Button>
+            <Button
+              onClick={onRemove}
+              disabled={isManaging}
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer gap-2 text-slate-600 transition-all hover:bg-red-50 hover:text-red-600 dark:text-slate-300 dark:hover:bg-red-900/20 dark:hover:text-red-400"
+            >
+              {isManaging ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Removing...
+                </>
+              ) : (
+                <>
+                  <X className="h-4 w-4" />
+                  Remove
+                </>
+              )}
+            </Button>
+          </div>
         </div>
 
         <EndpointSettingsPanel endpoint={endpoint} />

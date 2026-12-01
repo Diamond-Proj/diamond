@@ -51,6 +51,9 @@ export function EndpointsContent() {
   const [managingEndpoints, setManagingEndpoints] = useState<Set<string>>(
     new Set()
   );
+  const [refreshingEndpoints, setRefreshingEndpoints] = useState<Set<string>>(
+    new Set()
+  );
   const [activeTab, setActiveTab] = useState<'managed' | 'available'>(
     'managed'
   );
@@ -274,6 +277,75 @@ export function EndpointsContent() {
     }
   };
 
+  const refreshEndpoint = async (endpointUuid: string) => {
+    const current = endpointDetails.find(
+      (item) => item.endpoint_uuid === endpointUuid
+    );
+    try {
+      setRefreshingEndpoints((prev) => new Set(prev).add(endpointUuid));
+
+      const response = await fetch(`/api/refresh_endpoint/${endpointUuid}`, {
+        method: 'POST',
+        credentials: 'include'
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.reason || 'Failed to refresh endpoint');
+      }
+
+      const { endpoint_status } = (await response.json()) as {
+        endpoint_status: string;
+      };
+
+      // Update the card's status from the response instead of re-fetching the list.
+      setEndpointDetails((prev) =>
+        prev.map((item) =>
+          item.endpoint_uuid === endpointUuid
+            ? { ...item, endpoint_status }
+            : item
+        )
+      );
+
+      if (endpoint_status !== 'online' || !current) {
+        toast({
+          title: 'Endpoint refreshed',
+          description: `Endpoint is ${endpoint_status}; metadata was not refreshed.`
+        });
+        return;
+      }
+
+      const prepResult = await prepareEndpoints([
+        { ...current, endpoint_status }
+      ]);
+      toast({
+        title: prepResult.success
+          ? 'Endpoint refreshed'
+          : 'Endpoint refreshed with warnings',
+        description: prepResult.success
+          ? `${current.endpoint_name} and its metadata are up to date.`
+          : prepResult.message,
+        variant: prepResult.success ? 'default' : 'destructive'
+      });
+    } catch (error) {
+      console.error('Error refreshing endpoint:', error);
+      toast({
+        title: 'Error',
+        description:
+          error instanceof Error
+            ? error.message
+            : 'Failed to refresh endpoint.',
+        variant: 'destructive'
+      });
+    } finally {
+      setRefreshingEndpoints((prev) => {
+        const next = new Set(prev);
+        next.delete(endpointUuid);
+        return next;
+      });
+    }
+  };
+
   const toggleEndpointManagement = async (
     endpointUuid: string,
     isManaged: boolean
@@ -465,6 +537,10 @@ export function EndpointsContent() {
                     onRemove={() =>
                       toggleEndpointManagement(endpoint.endpoint_uuid, false)
                     }
+                    isRefreshing={refreshingEndpoints.has(
+                      endpoint.endpoint_uuid
+                    )}
+                    onRefresh={() => refreshEndpoint(endpoint.endpoint_uuid)}
                   />
                 ))}
           </div>

@@ -469,6 +469,50 @@ test.describe('Authenticated UI regression', () => {
     ).toBeVisible();
   });
 
+  test('refreshing a managed endpoint card prepares only that endpoint', async ({
+    page
+  }) => {
+    await mockEndpointsPageApi(page);
+
+    const refreshedEndpoints: string[] = [];
+    await page.route('**/api/refresh_endpoint/**', async (route) => {
+      const endpointUuid = new URL(route.request().url()).pathname
+        .split('/')
+        .pop() as string;
+      refreshedEndpoints.push(endpointUuid);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          endpoint_uuid: endpointUuid,
+          endpoint_status: 'online'
+        })
+      });
+    });
+
+    const preparedEndpoints: string[] = [];
+    await page.route('**/api/load_accounts_partitions', async (route) => {
+      preparedEndpoints.push(
+        (route.request().postDataJSON() as { endpoint_uuid: string })
+          .endpoint_uuid
+      );
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'success' })
+      });
+    });
+
+    await page.goto('/endpoints');
+    await page
+      .getByRole('button', { name: 'Refresh endpoint', exact: true })
+      .click();
+
+    await expect(page.getByText('Endpoint data ready')).toBeVisible();
+    expect(refreshedEndpoints).toEqual(['endpoint-ui-gpu']);
+    expect(preparedEndpoints).toEqual(['endpoint-ui-gpu']);
+  });
+
   test('adding an available endpoint prepares it without a refresh', async ({
     page
   }) => {
