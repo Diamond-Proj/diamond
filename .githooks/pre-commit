@@ -16,6 +16,17 @@ if ! git diff --cached --quiet -- frontend/ .github/workflows/frontend-ui-regres
   echo "Running frontend pre-commit checks..."
   (
     cd "$repo_root/frontend"
+    node_version=$(cat .nvmrc)
+    node_version="v${node_version#v}"
+    # Git hooks run in non-interactive shells where nvm may not be loaded.
+    nvm_node_bin="${NVM_DIR:-$HOME/.nvm}/versions/node/$node_version/bin"
+    if [ -x "$nvm_node_bin/node" ]; then
+      export PATH="$nvm_node_bin:$PATH"
+    fi
+    if [ "$(node --version 2>/dev/null || true)" != "$node_version" ]; then
+      echo "Frontend checks require Node $node_version. Run 'cd frontend && nvm install' and retry." >&2
+      exit 1
+    fi
     pnpm typecheck
     pnpm test
   )
