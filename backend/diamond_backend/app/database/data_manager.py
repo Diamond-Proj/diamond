@@ -379,13 +379,18 @@ class Database:
 
     def update_endpoint_status(self, identity_id, endpoint_uuid, endpoint_status):
         endpoint = Endpoints.query.filter_by(
-            identity_id=identity_id, endpoint_uuid=endpoint_uuid
+            identity_id=identity_id, endpoint_uuid=endpoint_uuid, is_managed=True
         ).first()
         if endpoint:
             endpoint.endpoint_status = endpoint_status
             db.session.commit()
+            return endpoint
         else:
-            logger.error(f"Endpoint {endpoint_uuid} not found")
+            raise EndpointNotFound(
+                "Requested endpoint not found",
+                identity_id=identity_id,
+                endpoint_uuid=endpoint_uuid,
+            )
 
     def save_partition(self, identity_id, endpoint_uuid, partitions):
         endpoint = Endpoints.query.filter_by(

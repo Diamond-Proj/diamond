@@ -37,18 +37,14 @@ interface EndpointOverviewResponse {
 
 type DataPrepStatus = 'idle' | 'running' | 'success' | 'error';
 
-interface DataPrepProgress {
-  completed: number;
-  total: number;
-  currentEndpoint: string;
-}
-
 export function EndpointsContent() {
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [endpointDetails, setEndpointDetails] = useState<EndpointDetail[]>([]);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [managingEndpoints, setManagingEndpoints] = useState<Set<string>>(
+    new Set()
+  );
+  const [refreshingEndpoints, setRefreshingEndpoints] = useState<Set<string>>(
     new Set()
   );
   const [activeTab, setActiveTab] = useState<'managed' | 'available'>(
@@ -56,11 +52,6 @@ export function EndpointsContent() {
   );
   const [dataPrepStatus, setDataPrepStatus] =
     useState<DataPrepStatus>('idle');
-  const [dataPrepProgress, setDataPrepProgress] = useState<DataPrepProgress>({
-    completed: 0,
-    total: 0,
-    currentEndpoint: ''
-  });
   const [dataPrepMessage, setDataPrepMessage] = useState('');
   const { toast } = useToast();
 
@@ -128,55 +119,32 @@ export function EndpointsContent() {
     loadInitialData();
   }, [fetchEndpoints]);
 
-  const prepareEndpoints = useCallback(
+  const prepareEndpoint = useCallback(
     async (
-      targets: EndpointDetail[]
+      endpoint: EndpointDetail
     ): Promise<{ success: boolean; message?: string }> => {
       setDataPrepStatus('running');
-      setDataPrepProgress({ completed: 0, total: 0, currentEndpoint: '' });
-      setDataPrepMessage('');
+      setDataPrepMessage(`Preparing ${endpoint.endpoint_name}...`);
 
-      const failures: string[] = [];
-
-      for (let i = 0; i < targets.length; i++) {
-        const endpoint = targets[i];
-
-        setDataPrepProgress({
-          completed: i,
-          total: targets.length,
-          currentEndpoint: endpoint.endpoint_name
+      try {
+        const loadResponse = await fetch('/api/load_accounts_partitions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          credentials: 'include',
+          body: JSON.stringify({ endpoint_uuid: endpoint.endpoint_uuid })
         });
 
-        try {
-          const loadResponse = await fetch('/api/load_accounts_partitions', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json'
-            },
-            credentials: 'include',
-            body: JSON.stringify({ endpoint_uuid: endpoint.endpoint_uuid })
-          });
-
-          if (!loadResponse.ok) {
-            throw new Error('Failed to load endpoint metadata');
-          }
-        } catch (error) {
-          console.error(
-            `Failed to prepare endpoint ${endpoint.endpoint_name}`,
-            error
-          );
-          failures.push(endpoint.endpoint_name);
+        if (!loadResponse.ok) {
+          throw new Error('Failed to load endpoint metadata');
         }
-      }
-
-      setDataPrepProgress({
-        completed: targets.length,
-        total: targets.length,
-        currentEndpoint: ''
-      });
-
-      if (failures.length > 0) {
-        const message = `Failed to prepare: ${failures.join(', ')}`;
+      } catch (error) {
+        console.error(
+          `Failed to prepare endpoint ${endpoint.endpoint_name}`,
+          error
+        );
+        const message = `Failed to prepare: ${endpoint.endpoint_name}`;
         setDataPrepStatus('error');
         setDataPrepMessage(message);
         return { success: false, message };
@@ -189,88 +157,73 @@ export function EndpointsContent() {
     []
   );
 
-  const runDataPrepWorkflow = useCallback(async (): Promise<{
-    success: boolean;
-    message?: string;
-  }> => {
+  const refreshEndpoint = async (endpointUuid: string) => {
+    const current = endpointDetails.find(
+      (item) => item.endpoint_uuid === endpointUuid
+    );
     try {
-      const response = await fetch('/api/list_all_endpoints', {
+      setRefreshingEndpoints((prev) => new Set(prev).add(endpointUuid));
+
+      const response = await fetch(`/api/refresh_endpoint/${endpointUuid}`, {
+        method: 'POST',
         credentials: 'include'
       });
 
       if (!response.ok) {
-        throw new Error('Failed to fetch endpoints for preparation.');
+        const error = await response.json();
+        throw new Error(error.reason || 'Failed to refresh endpoint');
       }
 
-      const allEndpointDetails = (await response.json()) as EndpointDetail[];
-      const eligibleEndpoints = allEndpointDetails.filter(
-        (endpoint) =>
-          endpoint.endpoint_status === 'online' && endpoint.is_managed
+      const { endpoint_status } = (await response.json()) as {
+        endpoint_status: string;
+      };
+
+      // Update the card's status from the response instead of re-fetching the list.
+      setEndpointDetails((prev) =>
+        prev.map((item) =>
+          item.endpoint_uuid === endpointUuid
+            ? { ...item, endpoint_status }
+            : item
+        )
       );
 
-      if (eligibleEndpoints.length === 0) {
-        const message =
-          'No online, managed endpoints available for preparation.';
-        setDataPrepStatus('error');
-        setDataPrepMessage(message);
-        return { success: false, message };
+      if (endpoint_status !== 'online' || !current) {
+        toast({
+          title: 'Endpoint refreshed',
+          description: `Endpoint is ${endpoint_status}; metadata was not refreshed.`
+        });
+        return;
       }
 
-      return await prepareEndpoints(eligibleEndpoints);
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Endpoint preparation failed.';
-      setDataPrepStatus('error');
-      setDataPrepMessage(message);
-      return { success: false, message };
-    }
-  }, [prepareEndpoints]);
-
-  const refreshEndpoints = async () => {
-    try {
-      setIsRefreshing(true);
-      const response = await fetch('/api/refresh_managed_endpoints', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        credentials: 'include'
+      const prepResult = await prepareEndpoint({
+        ...current,
+        endpoint_status
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to refresh endpoints');
-      }
-
-      const prepResult = await runDataPrepWorkflow();
-      await fetchEndpoints();
-
       toast({
-        title: prepResult?.success
-          ? 'Endpoints refreshed'
-          : 'Endpoints refreshed with warnings',
-        description:
-          prepResult?.success
-            ? 'Endpoints and metadata are up to date.'
-            : prepResult?.message ||
-              'Some endpoints could not be prepared. Please review their status.',
-        variant: prepResult?.success ? 'default' : 'destructive'
+        title: prepResult.success
+          ? 'Endpoint refreshed'
+          : 'Endpoint refreshed with warnings',
+        description: prepResult.success
+          ? `${current.endpoint_name} and its metadata are up to date.`
+          : prepResult.message,
+        variant: prepResult.success ? 'default' : 'destructive'
       });
     } catch (error) {
-      console.error('Error refreshing endpoints:', error);
-      setDataPrepStatus('error');
-      setDataPrepMessage('Failed to refresh endpoints.');
+      console.error('Error refreshing endpoint:', error);
       toast({
         title: 'Error',
         description:
           error instanceof Error
             ? error.message
-            : 'Failed to refresh endpoints. Please try again.',
+            : 'Failed to refresh endpoint.',
         variant: 'destructive'
       });
     } finally {
-      setIsRefreshing(false);
+      setRefreshingEndpoints((prev) => {
+        const next = new Set(prev);
+        next.delete(endpointUuid);
+        return next;
+      });
     }
   };
 
@@ -344,7 +297,7 @@ export function EndpointsContent() {
     const details = await fetchEndpointDetails();
     const detail = details.find((item) => item.endpoint_uuid === endpointUuid);
     if (detail?.endpoint_status === 'online') {
-      await prepareEndpoints([detail]);
+      await prepareEndpoint(detail);
     }
   };
 
@@ -353,10 +306,7 @@ export function EndpointsContent() {
 
   return (
     <div className="space-y-6">
-      <EndpointsHeader
-        isRefreshing={isRefreshing}
-        onRefresh={refreshEndpoints}
-      />
+      <EndpointsHeader />
 
       {dataPrepStatus !== 'idle' && (
         <div
@@ -371,21 +321,13 @@ export function EndpointsContent() {
           <div>
             <p className="font-medium text-slate-900 dark:text-slate-100">
               {dataPrepStatus === 'running'
-                ? 'Preparing endpoints'
+                ? 'Preparing endpoint'
                 : dataPrepStatus === 'success'
                 ? 'Endpoint data ready'
                 : 'Endpoint preparation issue'}
             </p>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              {dataPrepStatus === 'running'
-                ? dataPrepProgress.total > 0
-                  ? `Prepared ${dataPrepProgress.completed}/${dataPrepProgress.total}${
-                      dataPrepProgress.currentEndpoint
-                        ? ` • ${dataPrepProgress.currentEndpoint}`
-                        : ''
-                    }`
-                  : 'Starting endpoint preparation...'
-                : dataPrepMessage}
+              {dataPrepMessage}
             </p>
           </div>
           {dataPrepStatus === 'running' && (
@@ -465,6 +407,10 @@ export function EndpointsContent() {
                     onRemove={() =>
                       toggleEndpointManagement(endpoint.endpoint_uuid, false)
                     }
+                    isRefreshing={refreshingEndpoints.has(
+                      endpoint.endpoint_uuid
+                    )}
+                    onRefresh={() => refreshEndpoint(endpoint.endpoint_uuid)}
                   />
                 ))}
           </div>
