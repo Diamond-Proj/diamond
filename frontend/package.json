@@ -51,6 +51,7 @@
     "prettier": "^3.9.10",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.4",
-    "typescript": "npm:@typescript/typescript6@~6.0.2"
+    "typescript": "npm:@typescript/typescript6@~6.0.2",
+    "typescript-vscode": "npm:typescript@6.0.3"
   }
 }
