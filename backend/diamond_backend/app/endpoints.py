@@ -1,6 +1,4 @@
 import logging
-import os
-import time
 
 from flask import jsonify, request
 
@@ -9,16 +7,13 @@ from diamond_backend.app.errors import RequestMalformed
 from diamond_backend.app.utils.config_loader import load_partitions
 from diamond_backend.app.utils.data_prep import (
     endpoint_initialization_status,
-    globus_compute_wrapped_run,
+    ensure_default_diamond_dir,
     load_accounts_partitions,
     refresh_endpoint_status,
     register_endpoint,
+    setup_diamond_work_path,
 )
 from diamond_backend.app.utils.decorators import authenticated
-from diamond_backend.app.utils.functions import (
-    check_diamond_work_path,
-    create_diamond_dir,
-)
 from diamond_backend.app.utils.login_flow import initialize_globus_compute_client
 
 logger = logging.getLogger(__name__)
@@ -48,14 +43,19 @@ def diamond_load_accounts_partitions():
     identity_id = request.cookies.get("primary_identity")
     endpoint_uuid = request.json.get("endpoint_uuid")
     globus_compute_client = initialize_globus_compute_client()
-    account_list, partition_list = load_accounts_partitions(
+    account_list, partition_list, home_directory = load_accounts_partitions(
         endpoint_uuid, identity_id, g_database, logger, globus_compute_client
+    )
+    diamond_dir = ensure_default_diamond_dir(
+        globus_compute_client, identity_id, endpoint_uuid, home_directory, g_database
     )
     return jsonify(
         {
             "status": "success",
             "account_list": account_list,
             "partition_list": partition_list,
+            "home_directory": home_directory,
+            "diamond_dir": diamond_dir,
         }
     ), 200
 
@@ -67,66 +67,17 @@ def diamond_set_diamond_work_path():
     endpoint_uuid = request.json.get("endpoint_uuid")
     diamond_work_path = request.json.get("diamond_work_path")
 
-    # Handle diamond path logic: if path ends with "diamond", don't add it again
-    if diamond_work_path.endswith("diamond"):
-        diamond_dir = diamond_work_path
-        diamond_log_dir = os.path.join(diamond_work_path, "logs")
-        diamond_image_dir = os.path.join(diamond_work_path, "images")
-    else:
-        diamond_dir = os.path.join(diamond_work_path, "diamond")
-        diamond_log_dir = os.path.join(diamond_dir, "logs")
-        diamond_image_dir = os.path.join(diamond_dir, "images")
-
-    globus_compute_client = initialize_globus_compute_client()
-    check_diamond_work_path_func_id = globus_compute_client.register_function(
-        check_diamond_work_path
+    diamond_dir = setup_diamond_work_path(
+        initialize_globus_compute_client(),
+        identity_id,
+        endpoint_uuid,
+        diamond_work_path,
+        g_database,
     )
-    user_endpoint_config = g_database.get_endpoint_user_config(
-        identity_id=identity_id, endpoint_uuid=endpoint_uuid
-    )
-    check_diamond_work_path_task_id = globus_compute_wrapped_run(
-        globus_compute_client,
-        endpoint_id=endpoint_uuid,
-        function_id=check_diamond_work_path_func_id,
-        user_endpoint_config=user_endpoint_config,
-        kwargs={"diamond_work_path": diamond_work_path},
-    )
-    check_diamond_work_path_task_status = globus_compute_client.get_task(
-        check_diamond_work_path_task_id
-    )
-    while check_diamond_work_path_task_status["pending"]:
-        time.sleep(2)
-        check_diamond_work_path_task_status = globus_compute_client.get_task(
-            check_diamond_work_path_task_id
-        )
-        continue
-    check_diamond_work_path_task_result = globus_compute_client.get_result(
-        check_diamond_work_path_task_id
-    )
-    if check_diamond_work_path_task_result == 0:
+    if diamond_dir is None:
         return jsonify(
             {"error": "Diamond work path does not exist or is not writable"}
         ), 400
-    create_diamond_dir_func_id = globus_compute_client.register_function(
-        create_diamond_dir
-    )
-    globus_compute_wrapped_run(
-        globus_compute_client,
-        endpoint_id=endpoint_uuid,
-        function_id=create_diamond_dir_func_id,
-        user_endpoint_config=user_endpoint_config,
-        kwargs={
-            "diamond_dir": diamond_dir,
-            "diamond_log_dir": diamond_log_dir,
-            "diamond_image_dir": diamond_image_dir,
-        },
-    )
-
-    g_database.save_diamond_dir(
-        identity_id=identity_id,
-        endpoint_uuid=endpoint_uuid,
-        diamond_dir=diamond_dir,
-    )
     return jsonify({"status": "success"})
 
 
@@ -159,6 +110,7 @@ def diamond_list_all_endpoints():
                 "endpoint_host": endpoint.endpoint_host,
                 "endpoint_status": endpoint.endpoint_status,
                 "diamond_dir": endpoint.diamond_dir,
+                "home_directory": endpoint.home_directory,
                 "is_managed": endpoint.is_managed,
             }
         )
@@ -184,6 +136,7 @@ def diamond_list_active_managed_endpoints():
                     "endpoint_host": endpoint.endpoint_host,
                     "endpoint_status": endpoint.endpoint_status,
                     "diamond_dir": endpoint.diamond_dir,
+                    "home_directory": endpoint.home_directory,
                     "is_managed": endpoint.is_managed,
                 }
             )

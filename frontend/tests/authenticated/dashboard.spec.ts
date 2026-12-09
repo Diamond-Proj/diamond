@@ -534,6 +534,38 @@ test.describe('Authenticated UI regression', () => {
     await expect(page.getByText('cpu01.test')).toBeVisible();
   });
 
+  test('adding an endpoint shows the work path defaulted to the home directory', async ({
+    page
+  }) => {
+    await mockEndpointsPageApi(page);
+    await page.route('**/api/load_accounts_partitions', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          home_directory: '/u/alice',
+          diamond_dir: '/u/alice/diamond'
+        })
+      });
+    });
+
+    await page.goto('/endpoints');
+    await page.getByRole('tab', { name: 'Available Endpoints' }).click();
+    await page.getByRole('button', { name: /^Add$/ }).click();
+    await expect(page.getByText('Endpoint data ready')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Managed Endpoints' }).click();
+    await expect(
+      page.locator('#diamond-work-path-endpoint-ui-available')
+    ).toHaveValue('/u/alice');
+    await expect(page.getByText('Path set')).toHaveCount(2);
+    // An endpoint that already has a work path keeps it.
+    await expect(page.locator('#diamond-work-path-endpoint-ui-gpu')).toHaveValue(
+      '/scratch'
+    );
+  });
+
   test('profile page renders authenticated user details', async ({ page }) => {
     await mockCommonApi(page);
     await page.goto('/profile');

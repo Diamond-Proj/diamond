@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import time
 from typing import Dict, List, Tuple
 
@@ -10,7 +11,11 @@ from globus_sdk import ComputeAPIError
 from diamond_backend.app.database.data_manager import Database
 from diamond_backend.app.errors import InternalError
 from diamond_backend.app.utils.config_loader import load_partitions
-from diamond_backend.app.utils.functions import get_machine_metadata
+from diamond_backend.app.utils.functions import (
+    check_diamond_work_path,
+    create_diamond_dir,
+    get_machine_metadata,
+)
 from diamond_backend.app.utils.host_machine_mapping import resolve_host
 
 _METADATA_SUBMIT_MAX_ATTEMPTS = 3
@@ -222,6 +227,113 @@ def refresh_endpoint_status(
     return endpoint_status
 
 
+def _diamond_dirs_for(diamond_work_path: str) -> tuple[str, str, str]:
+    """Return (diamond_dir, log_dir, image_dir); a path already ending in 'diamond' is used as is."""
+    if diamond_work_path.endswith("diamond"):
+        diamond_dir = diamond_work_path
+    else:
+        diamond_dir = os.path.join(diamond_work_path, "diamond")
+    return (
+        diamond_dir,
+        os.path.join(diamond_dir, "logs"),
+        os.path.join(diamond_dir, "images"),
+    )
+
+
+def setup_diamond_work_path(
+    globus_compute_client: GlobusComputeClient,
+    identity_id: str,
+    endpoint_uuid: str,
+    diamond_work_path: str,
+    database: Database,
+) -> str | None:
+    """Check the work path is writable on the endpoint, create the diamond
+    directories under it and save the diamond dir.
+
+    Returns the saved diamond dir, or None if the path is not writable.
+    """
+    diamond_dir, diamond_log_dir, diamond_image_dir = _diamond_dirs_for(
+        diamond_work_path
+    )
+    user_endpoint_config = database.get_endpoint_user_config(
+        identity_id=identity_id, endpoint_uuid=endpoint_uuid
+    )
+
+    check_func_id = globus_compute_client.register_function(check_diamond_work_path)
+    check_task_id = globus_compute_wrapped_run(
+        globus_compute_client,
+        endpoint_id=endpoint_uuid,
+        function_id=check_func_id,
+        user_endpoint_config=user_endpoint_config,
+        kwargs={"diamond_work_path": diamond_work_path},
+    )
+    check_result = _wait_for_metadata_result(
+        globus_compute_client, check_task_id, logger
+    )
+    # The check is a ShellFunction that echoes 1 (writable) or 0.
+    check_output = getattr(check_result, "stdout", check_result)
+    if str(check_output or "").strip() != "1":
+        logger.warning(
+            f"Diamond work path {diamond_work_path} is not writable on "
+            f"endpoint {endpoint_uuid} (check output: {check_output!r})"
+        )
+        return None
+
+    create_func_id = globus_compute_client.register_function(create_diamond_dir)
+    globus_compute_wrapped_run(
+        globus_compute_client,
+        endpoint_id=endpoint_uuid,
+        function_id=create_func_id,
+        user_endpoint_config=user_endpoint_config,
+        kwargs={
+            "diamond_dir": diamond_dir,
+            "diamond_log_dir": diamond_log_dir,
+            "diamond_image_dir": diamond_image_dir,
+        },
+    )
+
+    database.save_diamond_dir(
+        identity_id=identity_id,
+        endpoint_uuid=endpoint_uuid,
+        diamond_dir=diamond_dir,
+    )
+    return diamond_dir
+
+
+def ensure_default_diamond_dir(
+    globus_compute_client: GlobusComputeClient,
+    identity_id: str,
+    endpoint_uuid: str,
+    home_directory: str | None,
+    database: Database,
+) -> str | None:
+    """Set the diamond dir under the home directory if none is set yet.
+
+    Returns the endpoint's diamond dir afterwards (existing, new, or None).
+    """
+    existing = database.get_diamond_dir(
+        identity_id=identity_id, endpoint_uuid=endpoint_uuid
+    )
+    if existing or not home_directory:
+        return existing or None
+    try:
+        diamond_dir = setup_diamond_work_path(
+            globus_compute_client,
+            identity_id,
+            endpoint_uuid,
+            home_directory,
+            database,
+        )
+    except Exception as e:
+        logger.error(
+            f"Failed to set default diamond dir for endpoint {endpoint_uuid}: {e}"
+        )
+        return None
+    if diamond_dir:
+        logger.info(f"Default diamond dir for endpoint {endpoint_uuid}: {diamond_dir}")
+    return diamond_dir
+
+
 def _get_endpoint_machine_metadata(
     endpoint_uuid: str,
     globus_compute_client: GlobusComputeClient,
@@ -298,15 +410,15 @@ def load_accounts_partitions(
     database: Database,
     logger: logging.Logger,
     globus_compute_client: GlobusComputeClient,
-) -> Tuple[List[str], List[str]]:
-    """Load accounts and partitions for an endpoint"""
+) -> Tuple[List[str], List[str], str | None]:
+    """Load accounts, partitions and the user's home directory for an endpoint"""
     try:
         endpoint_metadata = globus_compute_client.get_endpoint_metadata(
             endpoint_uuid=endpoint_uuid
         )
     except ComputeAPIError as e:
         logger.error(f"Error getting endpoint metadata for {endpoint_uuid}: {e}")
-        return [], []
+        return [], [], None
 
     configured_partitions = _get_partitions_from_config(
         endpoint_uuid,
@@ -364,4 +476,17 @@ def load_accounts_partitions(
     else:
         logger.warning(f"No partitions available for endpoint {endpoint_uuid}")
 
-    return account_list, partition_list
+    home_directory = metadata.get("home_directory") if metadata else None
+    if isinstance(home_directory, str) and home_directory.strip():
+        home_directory = home_directory.strip()
+        logger.info(f"Home directory for endpoint {endpoint_uuid}: {home_directory}")
+        database.save_home_directory(
+            identity_id=identity_id,
+            endpoint_uuid=endpoint_uuid,
+            home_directory=home_directory,
+        )
+    else:
+        home_directory = None
+        logger.warning(f"No home directory retrieved for endpoint {endpoint_uuid}")
+
+    return account_list, partition_list, home_directory
