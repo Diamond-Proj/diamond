@@ -15,6 +15,7 @@ interface Endpoint {
   endpoint_name: string;
   is_managed: boolean;
   diamond_dir?: string;
+  home_directory?: string | null;
 }
 
 interface EndpointDetail {
@@ -23,6 +24,7 @@ interface EndpointDetail {
   endpoint_host: string;
   endpoint_status: string;
   diamond_dir: string;
+  home_directory?: string | null;
   is_managed?: boolean;
 }
 
@@ -89,8 +91,8 @@ export function EndpointsContent() {
       }
       const data = (await response.json()) as EndpointOverviewResponse;
       const details = await fetchEndpointDetails();
-      const diamondDirs = new Map(
-        details.map((detail) => [detail.endpoint_uuid, detail.diamond_dir])
+      const detailsByUuid = new Map(
+        details.map((detail) => [detail.endpoint_uuid, detail])
       );
 
       setEndpoints(
@@ -98,7 +100,8 @@ export function EndpointsContent() {
           endpoint_uuid: uuid,
           endpoint_name: info.name,
           is_managed: info.is_managed,
-          diamond_dir: diamondDirs.get(uuid) || ''
+          diamond_dir: detailsByUuid.get(uuid)?.diamond_dir || '',
+          home_directory: detailsByUuid.get(uuid)?.home_directory ?? null
         }))
       );
     } catch (error) {
@@ -138,6 +141,26 @@ export function EndpointsContent() {
 
         if (!loadResponse.ok) {
           throw new Error('Failed to load endpoint metadata');
+        }
+
+        const { home_directory, diamond_dir } = (await loadResponse.json()) as {
+          home_directory?: string | null;
+          diamond_dir?: string | null;
+        };
+        // The backend defaults the work path to the home directory when none
+        // is set; show it without re-fetching the endpoint list.
+        if (home_directory || diamond_dir) {
+          setEndpoints((prev) =>
+            prev.map((item) =>
+              item.endpoint_uuid === endpoint.endpoint_uuid
+                ? {
+                    ...item,
+                    home_directory: home_directory ?? item.home_directory,
+                    diamond_dir: diamond_dir || item.diamond_dir
+                  }
+                : item
+            )
+          );
         }
       } catch (error) {
         console.error(
