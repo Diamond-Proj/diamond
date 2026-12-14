@@ -9,6 +9,7 @@ import { ManagedEndpointCard } from './managed-endpoint-card';
 import { AvailableEndpointCard } from './available-endpoint-card';
 import { EmptyState } from './empty-state';
 import { Loader2 } from 'lucide-react';
+import { followFlowRun } from '@/lib/flow-polling';
 
 interface Endpoint {
   endpoint_uuid: string;
@@ -130,17 +131,31 @@ export function EndpointsContent() {
       setDataPrepMessage(`Preparing ${endpoint.endpoint_name}...`);
 
       try {
-        const loadResponse = await fetch('/api/load_accounts_partitions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          credentials: 'include',
-          body: JSON.stringify({ endpoint_uuid: endpoint.endpoint_uuid })
-        });
+        const loadResponse = await followFlowRun(
+          await fetch('/api/load_accounts_partitions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            credentials: 'include',
+            body: JSON.stringify({ endpoint_uuid: endpoint.endpoint_uuid })
+          }),
+          (flowRunId) =>
+            `/api/load_accounts_partitions/${endpoint.endpoint_uuid}/${flowRunId}`,
+          {
+            onPending: () =>
+              setDataPrepMessage(
+                `Waiting for ${endpoint.endpoint_name} to respond. This can take a few minutes while the endpoint starts...`
+              )
+          }
+        );
 
         if (!loadResponse.ok) {
-          throw new Error('Failed to load endpoint metadata');
+          // Flow errors (missing consent, timeout) carry a readable reason.
+          const errorBody = (await loadResponse.json().catch(() => null)) as {
+            reason?: string;
+          } | null;
+          throw new Error(errorBody?.reason || 'Failed to load endpoint metadata');
         }
 
         const { home_directory, diamond_dir } = (await loadResponse.json()) as {
@@ -167,7 +182,11 @@ export function EndpointsContent() {
           `Failed to prepare endpoint ${endpoint.endpoint_name}`,
           error
         );
-        const message = `Failed to prepare: ${endpoint.endpoint_name}`;
+        const reason =
+          error instanceof Error && error.message !== 'Failed to load endpoint metadata'
+            ? ` (${error.message})`
+            : '';
+        const message = `Failed to prepare: ${endpoint.endpoint_name}${reason}`;
         setDataPrepStatus('error');
         setDataPrepMessage(message);
         return { success: false, message };

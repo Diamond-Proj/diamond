@@ -566,6 +566,47 @@ test.describe('Authenticated UI regression', () => {
     );
   });
 
+  test('a slow endpoint refresh keeps waiting instead of failing', async ({
+    page
+  }) => {
+    await mockEndpointsPageApi(page);
+    await page.route('**/api/load_accounts_partitions', async (route) => {
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'pending', flow_run_id: 'RUN-1' })
+      });
+    });
+    const polledUrls: string[] = [];
+    await page.route('**/api/load_accounts_partitions/**', async (route) => {
+      polledUrls.push(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          account_list: ['acct'],
+          partition_list: ['cpu'],
+          home_directory: '/u/alice',
+          diamond_dir: '/u/alice/diamond'
+        })
+      });
+    });
+
+    await page.goto('/endpoints');
+    await page
+      .getByRole('button', { name: 'Refresh endpoint', exact: true })
+      .click();
+
+    await expect(page.getByText(/Waiting for UI Test GPU Queue/)).toBeVisible();
+    await expect(page.getByText('Endpoint data ready')).toBeVisible({
+      timeout: 15_000
+    });
+    expect(polledUrls).toEqual([
+      '/api/load_accounts_partitions/endpoint-ui-gpu/RUN-1'
+    ]);
+  });
+
   test('profile page renders authenticated user details', async ({ page }) => {
     await mockCommonApi(page);
     await page.goto('/profile');

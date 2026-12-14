@@ -3,7 +3,10 @@ import json
 import logging
 import platform
 import sys
+import time
+import typing as t
 import urllib
+from dataclasses import dataclass
 from importlib.resources import as_file, files
 
 import globus_sdk
@@ -12,7 +15,15 @@ from globus_compute_sdk.version import __version__ as GLOBUS_COMPUTE_SDK_VERSION
 from jinja2 import Environment, FileSystemLoader
 
 from diamond_backend.app.database.models.flow import Flows
-from diamond_backend.app.errors import DiamondResponseError, InternalError, Unauthorized
+from diamond_backend.app.database.models.function import Functions
+from diamond_backend.app.errors import (
+    DiamondResponseError,
+    FlowConsentRequired,
+    FlowRunTimeout,
+    InternalError,
+    RequestMalformed,
+    Unauthorized,
+)
 from diamond_backend.app.utils.login_flow import load_portal_client
 
 with as_file(files("diamond_backend").joinpath("app/data/template")) as fpath:
@@ -131,10 +142,14 @@ def submit_flow(
                     "endpoint_id": endpoint_id,
                     "function_id": function_id,
                     "function_kwargs": fn_params,
-                    "user_endpoint_config": {
-                        "account": fn_params.get("account"),
-                        "partition": fn_params.get("partition"),
-                    },
+                    "user_endpoint_config": (
+                        user_endpoint_config
+                        if user_endpoint_config is not None
+                        else {
+                            "account": fn_params.get("account"),
+                            "partition": fn_params.get("partition"),
+                        }
+                    ),
                     "user_runtime": {
                         "globus_compute_sdk_version": fn_params.get(
                             "globus_compute_sdk_version", GLOBUS_COMPUTE_SDK_VERSION
@@ -188,3 +203,155 @@ def get_flow_result(request_cookies, flow_run_id):
     gfc = get_flow_client(request_cookies)
     flow_status = gfc.get_run(flow_run_id)
     return flow_status
+
+
+FLOW_POLL_WINDOW_SECONDS = 60
+FLOW_POLL_INTERVAL_SECONDS = 2
+_FINISHED_FAILED = ("FAILED", "INACTIVE", "ENDED")
+
+
+@dataclass
+class FunctionFlowRun:
+    """A run_function flow run, as seen from one status check."""
+
+    run_id: str
+    function_name: str | None
+    status: str  # "pending", "succeeded" or "failed"
+    result: t.Any = None
+
+
+def start_function_flow(
+    request_cookies,
+    *,
+    function_name: str,
+    endpoint_id: str,
+    function_kwargs: dict,
+    user_endpoint_config: dict | None = None,
+) -> str:
+    """Submit a startup-registered function to an endpoint through the
+    run_function flow and return the flow run ID.
+
+    The run is labelled with the function name and tagged with the endpoint,
+    which get_function_flow_run uses to check what the run is.
+    Raises FlowConsentRequired if the user must grant another scope.
+    """
+    fn_entry = Functions.query.filter_by(name=function_name).first()
+    if not fn_entry:
+        raise InternalError(f"Function '{function_name}' is not registered")
+
+    # The flow's input schema types account/partition as strings, so drop
+    # unset values instead of sending nulls.
+    if user_endpoint_config is not None:
+        user_endpoint_config = {
+            key: value
+            for key, value in user_endpoint_config.items()
+            if value is not None
+        }
+
+    result, status_code = submit_flow(
+        {"endpoint": endpoint_id, "taskName": function_name},
+        request_cookies,
+        fn_entry.function_id,
+        function_kwargs,
+        user_endpoint_config=user_endpoint_config or {},
+    )
+    payload = result.get_json(silent=True) or {}
+    if status_code != 200:
+        logger.error("Flow submission for %s failed: %s", function_name, payload)
+        raise InternalError(
+            f"Failed to submit {function_name}: {payload.get('error', status_code)}"
+        )
+    if payload.get("required_scopes") is not None:
+        raise FlowConsentRequired(payload["required_scopes"])
+
+    flow_run_id = payload.get("flow_run_id")
+    if not flow_run_id:
+        raise InternalError(f"Failed to submit {function_name}: no flow run ID")
+    return flow_run_id
+
+
+def _function_result(flow_result):
+    try:
+        raw = flow_result["details"]["output"]["run_function"]["details"]["result"]
+    except (KeyError, TypeError) as e:
+        logger.error("Unexpected run_function flow result shape: %s", e)
+        raise InternalError("Unexpected flow result")
+    if isinstance(raw, list):
+        raw = raw[0] if raw else None
+    return raw
+
+
+def get_function_flow_run(
+    request_cookies,
+    flow_run_id: str,
+    *,
+    endpoint_id: str,
+    wait_seconds: float = 0,
+    poll_interval: float = FLOW_POLL_INTERVAL_SECONDS,
+) -> FunctionFlowRun:
+    """Check a run_function flow run, waiting up to wait_seconds for it to
+    finish. Never raises for a failed run: the caller decides what that means.
+
+    Raises RequestMalformed if the run was not started for endpoint_id.
+    """
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        flow_result = get_flow_result(request_cookies, flow_run_id)
+        if endpoint_id not in (flow_result.get("tags") or []):
+            raise RequestMalformed(
+                f"flow run {flow_run_id} was not started for endpoint {endpoint_id}"
+            )
+        function_name = flow_result.get("label")
+        flow_status = flow_result.get("status")
+        if flow_status == "SUCCEEDED":
+            result = _function_result(flow_result)
+            logger.info("%s flow run %s result: %s", function_name, flow_run_id, result)
+            return FunctionFlowRun(flow_run_id, function_name, "succeeded", result)
+        if flow_status in _FINISHED_FAILED:
+            logger.error(
+                "Flow run %s for %s ended with status %s: %s",
+                flow_run_id,
+                function_name,
+                flow_status,
+                flow_result,
+            )
+            return FunctionFlowRun(flow_run_id, function_name, "failed")
+        if time.monotonic() >= deadline:
+            return FunctionFlowRun(flow_run_id, function_name, "pending")
+        time.sleep(poll_interval)
+
+
+def run_function_flow(
+    request_cookies,
+    *,
+    function_name: str,
+    endpoint_id: str,
+    function_kwargs: dict,
+    user_endpoint_config: dict | None = None,
+    poll_window: float = FLOW_POLL_WINDOW_SECONDS,
+    poll_interval: float = FLOW_POLL_INTERVAL_SECONDS,
+):
+    """Run a function through the run_function flow and wait for its result.
+
+    Raises FlowRunTimeout if it does not finish within poll_window and
+    InternalError if it fails.
+    """
+    flow_run_id = start_function_flow(
+        request_cookies,
+        function_name=function_name,
+        endpoint_id=endpoint_id,
+        function_kwargs=function_kwargs,
+        user_endpoint_config=user_endpoint_config,
+    )
+    run = get_function_flow_run(
+        request_cookies,
+        flow_run_id,
+        endpoint_id=endpoint_id,
+        wait_seconds=poll_window,
+        poll_interval=poll_interval,
+    )
+    if run.status == "pending":
+        raise FlowRunTimeout(function_name, flow_run_id)
+    if run.status == "failed":
+        raise InternalError(f"{function_name} flow run failed")
+    return run.result

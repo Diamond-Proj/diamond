@@ -16,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/use-toast';
+import { followFlowRun } from '@/lib/flow-polling';
 import { cn } from '@/lib/utils';
 
 interface Endpoint {
@@ -329,20 +330,30 @@ export function EndpointSettingsPanel({
     try {
       setIsSavingPath(true);
 
-      const response = await fetch('/api/set_diamond_work_path', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          endpoint_uuid: endpoint.endpoint_uuid,
-          diamond_work_path: normalizedPath
+      const response = await followFlowRun(
+        await fetch('/api/set_diamond_work_path', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            endpoint_uuid: endpoint.endpoint_uuid,
+            diamond_work_path: normalizedPath
+          }),
+          credentials: 'include'
         }),
-        credentials: 'include'
-      });
+        (flowRunId) =>
+          `/api/set_diamond_work_path/${endpoint.endpoint_uuid}/${flowRunId}`
+      );
 
       if (!response.ok) {
-        throw new Error('Failed to save diamond directory');
+        const errorBody = (await response.json().catch(() => null)) as {
+          error?: string;
+          reason?: string;
+        } | null;
+        throw new Error(
+          errorBody?.error || errorBody?.reason || 'Failed to save work path.'
+        );
       }
 
       setSavedPath(normalizedPath);
@@ -356,7 +367,10 @@ export function EndpointSettingsPanel({
       console.error('Error saving diamond directory:', error);
       toast({
         title: 'Error',
-        description: 'Failed to save work path. Please try again.',
+        description:
+          error instanceof Error
+            ? error.message
+            : 'Failed to save work path. Please try again.',
         variant: 'destructive'
       });
     } finally {

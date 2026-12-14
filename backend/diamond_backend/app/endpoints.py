@@ -4,14 +4,17 @@ from flask import jsonify, request
 
 from diamond_backend.app import app, g_database
 from diamond_backend.app.errors import RequestMalformed
+from diamond_backend.app.flows import get_function_flow_run
 from diamond_backend.app.utils.config_loader import load_partitions
 from diamond_backend.app.utils.data_prep import (
+    INITIAL_FLOW_WAIT_SECONDS,
+    advance_endpoint_metadata,
+    diamond_work_path_response,
     endpoint_initialization_status,
-    ensure_default_diamond_dir,
-    load_accounts_partitions,
     refresh_endpoint_status,
     register_endpoint,
-    setup_diamond_work_path,
+    start_diamond_work_path,
+    start_endpoint_metadata,
 )
 from diamond_backend.app.utils.decorators import authenticated
 from diamond_backend.app.utils.login_flow import initialize_globus_compute_client
@@ -39,46 +42,78 @@ def diamond_refresh_endpoint(endpoint_uuid: str):
 @app.route("/api/load_accounts_partitions", methods=["POST"])
 @authenticated
 def diamond_load_accounts_partitions():
-    """Load accounts and partitions for an active endpoint"""
+    """Refresh accounts, partitions and the home directory for an endpoint.
+
+    Returns 200 with the metadata if the endpoint answers quickly, otherwise
+    202 with a flow_run_id to poll at the GET route below.
+    """
     identity_id = request.cookies.get("primary_identity")
     endpoint_uuid = request.json.get("endpoint_uuid")
-    globus_compute_client = initialize_globus_compute_client()
-    account_list, partition_list, home_directory = load_accounts_partitions(
-        endpoint_uuid, identity_id, g_database, logger, globus_compute_client
+    flow_run_id = start_endpoint_metadata(
+        request.cookies, identity_id, endpoint_uuid, g_database
     )
-    diamond_dir = ensure_default_diamond_dir(
-        globus_compute_client, identity_id, endpoint_uuid, home_directory, g_database
+    body, status_code = advance_endpoint_metadata(
+        request.cookies,
+        identity_id,
+        endpoint_uuid,
+        flow_run_id,
+        g_database,
+        logger,
+        wait_seconds=INITIAL_FLOW_WAIT_SECONDS,
     )
-    return jsonify(
-        {
-            "status": "success",
-            "account_list": account_list,
-            "partition_list": partition_list,
-            "home_directory": home_directory,
-            "diamond_dir": diamond_dir,
-        }
-    ), 200
+    return jsonify(body), status_code
+
+
+@app.route(
+    "/api/load_accounts_partitions/<endpoint_uuid>/<flow_run_id>", methods=["GET"]
+)
+@authenticated
+def diamond_poll_load_accounts_partitions(endpoint_uuid: str, flow_run_id: str):
+    """Check on an endpoint refresh that returned 202."""
+    identity_id = request.cookies.get("primary_identity")
+    body, status_code = advance_endpoint_metadata(
+        request.cookies, identity_id, endpoint_uuid, flow_run_id, g_database, logger
+    )
+    return jsonify(body), status_code
 
 
 @app.route("/api/set_diamond_work_path", methods=["POST"])
 @authenticated
 def diamond_set_diamond_work_path():
+    """Create the diamond dirs under a work path and save it.
+
+    Returns 200 when done, 400 if the path is not usable, or 202 with a
+    flow_run_id to poll at the GET route below.
+    """
     identity_id = request.cookies.get("primary_identity")
     endpoint_uuid = request.json.get("endpoint_uuid")
     diamond_work_path = request.json.get("diamond_work_path")
 
-    diamond_dir = setup_diamond_work_path(
-        initialize_globus_compute_client(),
-        identity_id,
-        endpoint_uuid,
-        diamond_work_path,
-        g_database,
+    flow_run_id = start_diamond_work_path(
+        request.cookies, identity_id, endpoint_uuid, diamond_work_path, g_database
     )
-    if diamond_dir is None:
-        return jsonify(
-            {"error": "Diamond work path does not exist or is not writable"}
-        ), 400
-    return jsonify({"status": "success"})
+    run = get_function_flow_run(
+        request.cookies,
+        flow_run_id,
+        endpoint_id=endpoint_uuid,
+        wait_seconds=INITIAL_FLOW_WAIT_SECONDS,
+    )
+    body, status_code = diamond_work_path_response(
+        run, identity_id, endpoint_uuid, g_database
+    )
+    return jsonify(body), status_code
+
+
+@app.route("/api/set_diamond_work_path/<endpoint_uuid>/<flow_run_id>", methods=["GET"])
+@authenticated
+def diamond_poll_set_diamond_work_path(endpoint_uuid: str, flow_run_id: str):
+    """Check on a Save Path request that returned 202."""
+    identity_id = request.cookies.get("primary_identity")
+    run = get_function_flow_run(request.cookies, flow_run_id, endpoint_id=endpoint_uuid)
+    body, status_code = diamond_work_path_response(
+        run, identity_id, endpoint_uuid, g_database
+    )
+    return jsonify(body), status_code
 
 
 @app.route("/api/endpoint_overview", methods=["GET"])
