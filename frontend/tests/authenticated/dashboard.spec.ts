@@ -534,6 +534,79 @@ test.describe('Authenticated UI regression', () => {
     await expect(page.getByText('cpu01.test')).toBeVisible();
   });
 
+  test('adding an endpoint shows the work path defaulted to the home directory', async ({
+    page
+  }) => {
+    await mockEndpointsPageApi(page);
+    await page.route('**/api/load_accounts_partitions', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          home_directory: '/u/alice',
+          diamond_dir: '/u/alice/diamond'
+        })
+      });
+    });
+
+    await page.goto('/endpoints');
+    await page.getByRole('tab', { name: 'Available Endpoints' }).click();
+    await page.getByRole('button', { name: /^Add$/ }).click();
+    await expect(page.getByText('Endpoint data ready')).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Managed Endpoints' }).click();
+    await expect(
+      page.locator('#diamond-work-path-endpoint-ui-available')
+    ).toHaveValue('/u/alice');
+    await expect(page.getByText('Path set')).toHaveCount(2);
+    // An endpoint that already has a work path keeps it.
+    await expect(page.locator('#diamond-work-path-endpoint-ui-gpu')).toHaveValue(
+      '/scratch'
+    );
+  });
+
+  test('a slow endpoint refresh keeps waiting instead of failing', async ({
+    page
+  }) => {
+    await mockEndpointsPageApi(page);
+    await page.route('**/api/load_accounts_partitions', async (route) => {
+      await route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'pending', flow_run_id: 'RUN-1' })
+      });
+    });
+    const polledUrls: string[] = [];
+    await page.route('**/api/load_accounts_partitions/**', async (route) => {
+      polledUrls.push(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'success',
+          account_list: ['acct'],
+          partition_list: ['cpu'],
+          home_directory: '/u/alice',
+          diamond_dir: '/u/alice/diamond'
+        })
+      });
+    });
+
+    await page.goto('/endpoints');
+    await page
+      .getByRole('button', { name: 'Refresh endpoint', exact: true })
+      .click();
+
+    await expect(page.getByText(/Waiting for UI Test GPU Queue/)).toBeVisible();
+    await expect(page.getByText('Endpoint data ready')).toBeVisible({
+      timeout: 15_000
+    });
+    expect(polledUrls).toEqual([
+      '/api/load_accounts_partitions/endpoint-ui-gpu/RUN-1'
+    ]);
+  });
+
   test('profile page renders authenticated user details', async ({ page }) => {
     await mockCommonApi(page);
     await page.goto('/profile');

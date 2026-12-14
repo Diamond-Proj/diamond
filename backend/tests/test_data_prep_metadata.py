@@ -1,92 +1,63 @@
 import logging
 from unittest.mock import MagicMock
 
-from globus_compute_sdk.errors import TaskPending
-from globus_sdk import ComputeAPIError
-
 from diamond_backend.app.utils import data_prep
 
-
-class FakeComputeAPIError(ComputeAPIError):
-    def __init__(self, code="RESOURCE_CONFLICT", http_status=409, message="boom"):
-        self.code = code
-        self.http_status = http_status
-        self.messages = [message]
+LOGGER = logging.getLogger("test")
 
 
-class DummyResult:
-    def __init__(self, stdout: str):
-        self.stdout = stdout
+def _database(host="unknown"):
+    database = MagicMock()
+    database.get_endpoint_host.return_value = host
+    return database
 
 
-def test_wait_for_metadata_result_returns_after_pending(monkeypatch):
-    client = MagicMock()
-    result = DummyResult("payload")
-    client.get_result.side_effect = [TaskPending("pending"), result]
-    monkeypatch.setattr(data_prep.time, "sleep", lambda *_: None)
+def test_save_endpoint_metadata_saves_everything():
+    database = _database()
 
-    returned = data_prep._wait_for_metadata_result(
-        client,
-        "TASK_ID",
-        logging.getLogger("test"),
-        max_attempts=3,
+    result = data_prep.save_endpoint_metadata(
+        {
+            "accounts": ["acct"],
+            "partitions": ["cpu"],
+            "home_directory": " /u/alice ",
+            "accounts_error": None,
+            "partitions_error": None,
+        },
+        "EP",
+        "IDENTITY",
+        database,
+        LOGGER,
     )
 
-    assert returned is result
-
-
-def test_wait_for_metadata_result_times_out(monkeypatch):
-    client = MagicMock()
-
-    def _raise_pending(*_args, **_kwargs):
-        raise TaskPending("pending")
-
-    client.get_result.side_effect = _raise_pending
-    monkeypatch.setattr(data_prep.time, "sleep", lambda *_: None)
-
-    returned = data_prep._wait_for_metadata_result(
-        client,
-        "TASK_ID",
-        logging.getLogger("test"),
-        max_attempts=2,
+    assert result == (["acct"], ["cpu"], "/u/alice")
+    database.save_accounts.assert_called_once_with(
+        identity_id="IDENTITY", endpoint_uuid="EP", accounts=["acct"]
+    )
+    database.save_partition.assert_called_once_with(
+        identity_id="IDENTITY", endpoint_uuid="EP", partitions=["cpu"]
+    )
+    database.save_home_directory.assert_called_once_with(
+        identity_id="IDENTITY", endpoint_uuid="EP", home_directory="/u/alice"
     )
 
-    assert returned is None
 
+def test_save_endpoint_metadata_prefers_configured_partitions(monkeypatch):
+    monkeypatch.setattr(data_prep, "load_partitions", lambda host: ["from-config"])
 
-def test_submit_metadata_task_retries_on_conflict(monkeypatch):
-    client = MagicMock()
-    client.batch_run.side_effect = [
-        FakeComputeAPIError(),
-        {"tasks": {"FUNC_ID": ["TASK_ID"]}},
-    ]
-    monkeypatch.setattr(data_prep.time, "sleep", lambda *_: None)
-
-    task_id = data_prep._submit_metadata_task_with_retry(
-        "ENDPOINT_ID",
-        client,
-        "FUNC_ID",
-        logging.getLogger("test"),
-        max_attempts=2,
-        user_endpoint_config=None,
+    _, partitions, home_directory = data_prep.save_endpoint_metadata(
+        {"partitions": ["from-endpoint"]}, "EP", "IDENTITY", _database("delta"), LOGGER
     )
 
-    assert task_id == "TASK_ID"
+    assert partitions == ["from-config"]
+    assert home_directory is None
 
 
-def test_submit_metadata_task_returns_none_on_non_retryable(monkeypatch):
-    client = MagicMock()
-    client.batch_run.side_effect = [
-        FakeComputeAPIError(code="SEMANTICALLY_INVALID", http_status=422)
-    ]
-    monkeypatch.setattr(data_prep.time, "sleep", lambda *_: None)
+def test_save_endpoint_metadata_tolerates_unexpected_result():
+    database = _database()
 
-    task_id = data_prep._submit_metadata_task_with_retry(
-        "ENDPOINT_ID",
-        client,
-        "FUNC_ID",
-        logging.getLogger("test"),
-        max_attempts=1,
+    result = data_prep.save_endpoint_metadata(
+        "not a dict", "EP", "IDENTITY", database, LOGGER
     )
 
-    assert task_id is None
+    assert result == ([], [], None)
+    database.save_home_directory.assert_not_called()
