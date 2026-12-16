@@ -17,6 +17,8 @@ interface Endpoint {
   is_managed: boolean;
   diamond_dir?: string;
   home_directory?: string | null;
+  accounts?: string[];
+  partitions?: string[];
 }
 
 interface EndpointDetail {
@@ -26,6 +28,8 @@ interface EndpointDetail {
   endpoint_status: string;
   diamond_dir: string;
   home_directory?: string | null;
+  accounts?: string[] | null;
+  partitions?: string[] | null;
   is_managed?: boolean;
 }
 
@@ -62,7 +66,7 @@ export function EndpointsContent() {
     EndpointDetail[]
   > => {
     try {
-      const detailsResponse = await fetch('/api/list_all_endpoints', {
+      const detailsResponse = await fetch('/api/list_endpoint_details', {
         credentials: 'include'
       });
       if (!detailsResponse.ok) {
@@ -102,7 +106,9 @@ export function EndpointsContent() {
           endpoint_name: info.name,
           is_managed: info.is_managed,
           diamond_dir: detailsByUuid.get(uuid)?.diamond_dir || '',
-          home_directory: detailsByUuid.get(uuid)?.home_directory ?? null
+          home_directory: detailsByUuid.get(uuid)?.home_directory ?? null,
+          accounts: detailsByUuid.get(uuid)?.accounts || [],
+          partitions: detailsByUuid.get(uuid)?.partitions || []
         }))
       );
     } catch (error) {
@@ -158,25 +164,33 @@ export function EndpointsContent() {
           throw new Error(errorBody?.reason || 'Failed to load endpoint metadata');
         }
 
-        const { home_directory, diamond_dir } = (await loadResponse.json()) as {
+        const {
+          home_directory,
+          diamond_dir,
+          account_list,
+          partition_list
+        } = (await loadResponse.json()) as {
           home_directory?: string | null;
           diamond_dir?: string | null;
+          account_list?: string[];
+          partition_list?: string[];
         };
         // The backend defaults the work path to the home directory when none
-        // is set; show it without re-fetching the endpoint list.
-        if (home_directory || diamond_dir) {
-          setEndpoints((prev) =>
-            prev.map((item) =>
-              item.endpoint_uuid === endpoint.endpoint_uuid
-                ? {
-                    ...item,
-                    home_directory: home_directory ?? item.home_directory,
-                    diamond_dir: diamond_dir || item.diamond_dir
-                  }
-                : item
-            )
-          );
-        }
+        // is set; show it without re-fetching the endpoint list. The accounts
+        // and partitions feed the settings panel's config suggestions.
+        setEndpoints((prev) =>
+          prev.map((item) =>
+            item.endpoint_uuid === endpoint.endpoint_uuid
+              ? {
+                  ...item,
+                  home_directory: home_directory ?? item.home_directory,
+                  diamond_dir: diamond_dir || item.diamond_dir,
+                  accounts: account_list ?? item.accounts,
+                  partitions: partition_list ?? item.partitions
+                }
+              : item
+          )
+        );
       } catch (error) {
         console.error(
           `Failed to prepare endpoint ${endpoint.endpoint_name}`,

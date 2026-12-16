@@ -15,7 +15,6 @@ from diamond_backend.app.database.db import db
 from diamond_backend.app.database.models.function import Functions
 from diamond_backend.app.errors import (
     FlowConsentRequired,
-    FlowRunTimeout,
     InternalError,
     RequestMalformed,
 )
@@ -84,10 +83,10 @@ class FakeFlows:
         }
 
 
-def test_run_function_flow_returns_result_and_drops_unset_config(monkeypatch):
-    fake = FakeFlows(monkeypatch, [["ACTIVE", {"home_directory": "/u/a"}]])
+def test_start_function_flow_drops_unset_config(monkeypatch):
+    fake = FakeFlows(monkeypatch, [["ACTIVE"]])
 
-    result = flows.run_function_flow(
+    flows.start_function_flow(
         COOKIES,
         function_name="get_user_slurm_info",
         endpoint_id="EP",
@@ -95,7 +94,6 @@ def test_run_function_flow_returns_result_and_drops_unset_config(monkeypatch):
         user_endpoint_config={"account": None, "partition": "cpu", "exclusive": False},
     )
 
-    assert result == {"home_directory": "/u/a"}
     assert fake.submitted[0]["function_id"] == "SLURM-INFO-FN"
     assert fake.submitted[0]["user_endpoint_config"] == {
         "partition": "cpu",
@@ -103,7 +101,7 @@ def test_run_function_flow_returns_result_and_drops_unset_config(monkeypatch):
     }
 
 
-def test_run_function_flow_missing_scope_raises_consent_required(monkeypatch):
+def test_start_function_flow_missing_scope_raises_consent_required(monkeypatch):
     fake = FakeFlows(monkeypatch, [])
     fake.submit_response = (
         jsonify({"flow_run_id": None, "required_scopes": ["scope-a"]}),
@@ -111,33 +109,13 @@ def test_run_function_flow_missing_scope_raises_consent_required(monkeypatch):
     )
 
     with pytest.raises(FlowConsentRequired) as exc:
-        flows.run_function_flow(
+        flows.start_function_flow(
             COOKIES,
             function_name="get_user_slurm_info",
             endpoint_id="EP",
             function_kwargs={},
         )
     assert exc.value.error_args == ["scope-a"]
-
-
-def test_run_function_flow_failed_and_timed_out(monkeypatch):
-    FakeFlows(monkeypatch, [["FAILED"], ["ACTIVE"]])
-
-    with pytest.raises(InternalError):
-        flows.run_function_flow(
-            COOKIES,
-            function_name="get_user_slurm_info",
-            endpoint_id="EP",
-            function_kwargs={},
-        )
-    with pytest.raises(FlowRunTimeout):
-        flows.run_function_flow(
-            COOKIES,
-            function_name="get_user_slurm_info",
-            endpoint_id="EP",
-            function_kwargs={},
-            poll_window=0,
-        )
 
 
 def test_unregistered_function_raises_internal_error(monkeypatch):

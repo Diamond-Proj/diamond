@@ -132,9 +132,9 @@ def get_endpoint_management_overview():
     )
 
 
-@app.route("/api/list_all_endpoints", methods=["GET"])
+@app.route("/api/list_endpoint_details", methods=["GET"])
 @authenticated
-def diamond_list_all_endpoints():
+def diamond_list_endpoint_details():
     identity_id = request.cookies.get("primary_identity")
     all_endpoints = []
     for endpoint in g_database.get_endpoints(identity_id=identity_id):
@@ -146,6 +146,8 @@ def diamond_list_all_endpoints():
                 "endpoint_status": endpoint.endpoint_status,
                 "diamond_dir": endpoint.diamond_dir,
                 "home_directory": endpoint.home_directory,
+                "accounts": endpoint.accounts or [],
+                "partitions": endpoint.partitions or [],
                 "is_managed": endpoint.is_managed,
             }
         )
@@ -191,6 +193,9 @@ def diamond_get_diamond_dir():
     return jsonify({"diamond_dir": diamond_dir})
 
 
+# TODO: task submission and the image builder should read partitions from
+# /api/list_endpoint_details (which includes them) instead of this per-endpoint
+# route; remove it once they migrate.
 @app.route("/api/list_partitions", methods=["POST"])
 @authenticated
 def diamond_get_partitions():
@@ -270,7 +275,7 @@ def get_endpoint_config(endpoint_uuid: str):
 @authenticated
 def update_endpoint_config(endpoint_uuid: str):
     identity_id = request.cookies.get("primary_identity")
-    user_endpoint_config = request.json.get("user_endpoint_config")
+    user_endpoint_config = request.json.get("user_endpoint_config")  # type: ignore[union-attr]
     g_database.update_endpoint_user_config(
         identity_id=identity_id,
         endpoint_uuid=endpoint_uuid,

@@ -19,7 +19,6 @@ from diamond_backend.app.database.models.function import Functions
 from diamond_backend.app.errors import (
     DiamondResponseError,
     FlowConsentRequired,
-    FlowRunTimeout,
     InternalError,
     RequestMalformed,
     Unauthorized,
@@ -205,7 +204,6 @@ def get_flow_result(request_cookies, flow_run_id):
     return flow_status
 
 
-FLOW_POLL_WINDOW_SECONDS = 60
 FLOW_POLL_INTERVAL_SECONDS = 2
 _FINISHED_FAILED = ("FAILED", "INACTIVE", "ENDED")
 
@@ -319,39 +317,3 @@ def get_function_flow_run(
         if time.monotonic() >= deadline:
             return FunctionFlowRun(flow_run_id, function_name, "pending")
         time.sleep(poll_interval)
-
-
-def run_function_flow(
-    request_cookies,
-    *,
-    function_name: str,
-    endpoint_id: str,
-    function_kwargs: dict,
-    user_endpoint_config: dict | None = None,
-    poll_window: float = FLOW_POLL_WINDOW_SECONDS,
-    poll_interval: float = FLOW_POLL_INTERVAL_SECONDS,
-):
-    """Run a function through the run_function flow and wait for its result.
-
-    Raises FlowRunTimeout if it does not finish within poll_window and
-    InternalError if it fails.
-    """
-    flow_run_id = start_function_flow(
-        request_cookies,
-        function_name=function_name,
-        endpoint_id=endpoint_id,
-        function_kwargs=function_kwargs,
-        user_endpoint_config=user_endpoint_config,
-    )
-    run = get_function_flow_run(
-        request_cookies,
-        flow_run_id,
-        endpoint_id=endpoint_id,
-        wait_seconds=poll_window,
-        poll_interval=poll_interval,
-    )
-    if run.status == "pending":
-        raise FlowRunTimeout(function_name, flow_run_id)
-    if run.status == "failed":
-        raise InternalError(f"{function_name} flow run failed")
-    return run.result

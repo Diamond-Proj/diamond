@@ -74,6 +74,9 @@ def is_authenticated():
     return jsonify({"is_authenticated": True})
 
 
+# TODO: task submission and the image builder should read accounts from
+# /api/list_endpoint_details (which includes them) instead of this per-endpoint
+# route; remove it once they migrate.
 @app.route("/api/list_accounts", methods=["POST"])
 @authenticated
 def diamond_get_accounts():

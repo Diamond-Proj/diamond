@@ -54,7 +54,7 @@ export async function mockEndpointInventoryApi(page: Page) {
     }
   ];
 
-  await page.route('**/api/list_all_endpoints', async (route) => {
+  await page.route('**/api/list_endpoint_details', async (route) => {
     await json(route, endpoints);
   });
 
@@ -301,7 +301,7 @@ export async function mockEndpointsPageApi(page: Page) {
     await json(route, overview);
   });
 
-  await page.route('**/api/list_all_endpoints', async (route) => {
+  await page.route('**/api/list_endpoint_details', async (route) => {
     await json(route, details);
   });
 

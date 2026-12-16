@@ -15,7 +15,6 @@ from diamond_backend.app.database.models.function import Functions
 from diamond_backend.app.errors import DiamondResponseError
 from diamond_backend.app.flows import (
     get_flow_result,
-    run_function_flow,
     submit_flow,
 )
 from diamond_backend.app.task_runtime import (
@@ -820,24 +819,6 @@ def diamond_endpoint_submit_job():
         if messages is not None:
             payload["messages"] = messages
         return jsonify(payload), http_status
-
-
-@app.route("/api/get_user_slurm_info", methods=["POST"])
-@authenticated
-def diamond_get_user_slurm_info():
-    """Fetch the user's home directory, Slurm accounts and partitions on an endpoint via the run_function flow."""
-    endpoint_id = request.json.get("endpoint")
-    result = run_function_flow(
-        request.cookies,
-        function_name="get_user_slurm_info",
-        endpoint_id=endpoint_id,
-        function_kwargs={},
-        user_endpoint_config={
-            "account": request.json.get("account"),
-            "partition": request.json.get("partition"),
-        },
-    )
-    return jsonify(result or {}), 200
 
 
 def _resolve_submitted_flow_tasks(identity_id):

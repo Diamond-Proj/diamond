@@ -269,7 +269,7 @@ export function TaskSubmissionModal({
   const fetchEndpoints = async () => {
     setLoading((prev) => ({ ...prev, endpoints: true }));
     try {
-      const response = await fetch('/api/list_all_endpoints', {
+      const response = await fetch('/api/list_endpoint_details', {
         credentials: 'include'
       });
       const data = await response.json();

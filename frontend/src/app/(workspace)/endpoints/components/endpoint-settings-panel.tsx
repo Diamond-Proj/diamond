@@ -25,6 +25,8 @@ interface Endpoint {
   is_managed: boolean;
   diamond_dir?: string;
   home_directory?: string | null;
+  accounts?: string[];
+  partitions?: string[];
 }
 
 interface EndpointSettingsPanelProps {
@@ -156,6 +158,8 @@ export function EndpointSettingsPanel({
 }: EndpointSettingsPanelProps) {
   const pathInputId = `diamond-work-path-${endpoint.endpoint_uuid}`;
   const settingsPanelId = `endpoint-settings-panel-${endpoint.endpoint_uuid}`;
+  const accountsListId = `slurm-accounts-${endpoint.endpoint_uuid}`;
+  const partitionsListId = `slurm-partitions-${endpoint.endpoint_uuid}`;
   const [isExpanded, setIsExpanded] = useState(false);
   const [savedPath, setSavedPath] = useState(toEditableWorkPath(endpoint.diamond_dir));
   const [path, setPath] = useState(initialWorkPath(endpoint));
@@ -310,6 +314,25 @@ export function EndpointSettingsPanel({
   const handleClearConfig = () => {
     setEntries([]);
   };
+
+  const slurmListId = (key: string) => {
+    const normalizedKey = key.trim().toLowerCase();
+
+    if (normalizedKey === 'account') {
+      return accountsListId;
+    }
+
+    if (normalizedKey === 'partition') {
+      return partitionsListId;
+    }
+
+    return undefined;
+  };
+
+  // Slurm suggestions come from the endpoint list (DB values) and are updated
+  // by the card's Refresh endpoint button.
+  const accountOptions = endpoint.accounts || [];
+  const partitionOptions = endpoint.partitions || [];
 
   const handleSavePath = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -506,6 +529,16 @@ export function EndpointSettingsPanel({
         )}
       >
         <div className="overflow-hidden">
+          <datalist id={accountsListId}>
+            {accountOptions.map((account) => (
+              <option key={account} value={account} />
+            ))}
+          </datalist>
+          <datalist id={partitionsListId}>
+            {partitionOptions.map((partition) => (
+              <option key={partition} value={partition} />
+            ))}
+          </datalist>
           <div
             className={cn(
               'transition-transform duration-300 ease-out',
@@ -707,6 +740,7 @@ export function EndpointSettingsPanel({
                             }
                             aria-label={`Config value ${index + 1}`}
                             placeholder={index === 0 ? 'bcrc-delta-cpu' : 'value'}
+                            list={slurmListId(entry.key)}
                             disabled={isBusy}
                             className="h-9 border-slate-200/80 bg-white/80 text-xs dark:border-slate-700/80 dark:bg-slate-900/70"
                           />

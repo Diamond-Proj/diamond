@@ -88,14 +88,3 @@ class FlowConsentRequired(DiamondResponseError):
         self.reason = (
             "Additional Globus consent is required. Sign out and sign in again."
         )
-
-
-class FlowRunTimeout(DiamondResponseError):
-    """A flow run did not finish in the time the server waits for it."""
-
-    code = "FLOW_RUN_TIMEOUT"
-    http_status_code = HTTPStatus.GATEWAY_TIMEOUT
-
-    def __init__(self, function_name: str, flow_run_id: str) -> None:
-        self.error_args = [function_name, flow_run_id]
-        self.reason = f"Timed out waiting for {function_name} (flow run {flow_run_id})"

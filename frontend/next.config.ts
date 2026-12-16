@@ -3,6 +3,7 @@ import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
   reactCompiler: true,
   experimental: {
+    agentUpgrade: 'latest',
     // The /api rewrite proxy defaults to a 30s timeout. Task submission with a
     // file upload performs two sequential Globus Compute round trips (staging
     // + sbatch), which routinely exceeds 30s and made the proxy return a 504
