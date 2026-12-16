@@ -75,3 +75,16 @@ class InternalError(DiamondResponseError):
 
     code = "INTERNAL_ERROR"
     http_status_code = HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+class FlowConsentRequired(DiamondResponseError):
+    """The user must grant an additional Globus scope before a flow can run."""
+
+    code = "FLOW_CONSENT_REQUIRED"
+    http_status_code = HTTPStatus.FORBIDDEN
+
+    def __init__(self, required_scopes: t.List[str]) -> None:
+        self.error_args = list(required_scopes)
+        self.reason = (
+            "Additional Globus consent is required. Sign out and sign in again."
+        )

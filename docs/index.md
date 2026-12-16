@@ -179,7 +179,7 @@ All routes are prefixed with `/api`. Authentication uses Globus tokens checked b
 | Base | `GET /api/healthcheck`, `GET /api/is_authenticated`, `GET /api/stats`, `GET /api/globus_login_scopes` | Service health, auth state, usage stats, dynamic login scopes. |
 | Tasks | `POST /api/submit_task`, `GET /api/get_task_status`, `GET /api/get_task_log`, `GET /api/task_output_files`, `POST /api/delete_task`, `POST /api/vllm_chat` | Submit and manage jobs, read logs and output artifacts, chat with a vLLM service. |
 | Datasets | `GET/POST /api/datasets` | List and register datasets. |
-| Endpoints | `GET /api/list_all_endpoints`, `PUT /api/manage_endpoint/<uuid>`, `POST /api/list_partitions`, `POST /api/set_diamond_work_path` | Discover clusters, manage endpoints, choose partitions, set the working directory. |
+| Endpoints | `GET /api/list_endpoint_details`, `PUT /api/manage_endpoint/<uuid>`, `POST /api/list_partitions`, `POST /api/set_diamond_work_path` | Discover clusters, manage endpoints, choose partitions, set the working directory. |
 | Images | `POST /api/image_builder`, `GET /api/get_build_log`, `GET /api/get_all_containers` | Build container images and list/publish/delete them. |
 | Transfers | `GET/POST /api/transfers` | List and start Globus transfer tasks (labelled `Diamond:*`). |
 | Profile | `GET/POST /api/profile` | Read and update the user profile. |

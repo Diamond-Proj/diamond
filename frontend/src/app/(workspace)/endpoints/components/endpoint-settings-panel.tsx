@@ -16,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/use-toast';
+import { followFlowRun } from '@/lib/flow-polling';
 import { cn } from '@/lib/utils';
 
 interface Endpoint {
@@ -23,6 +24,9 @@ interface Endpoint {
   endpoint_name: string;
   is_managed: boolean;
   diamond_dir?: string;
+  home_directory?: string | null;
+  accounts?: string[];
+  partitions?: string[];
 }
 
 interface EndpointSettingsPanelProps {
@@ -50,6 +54,11 @@ function cloneEntries(entries: ConfigEntry[]): ConfigEntry[] {
 
 function toEditableWorkPath(path?: string) {
   return (path || '').replace(/\/diamond\/?$/, '');
+}
+
+// With no saved work path, start from the user's home directory on the endpoint.
+function initialWorkPath(endpoint: Endpoint) {
+  return toEditableWorkPath(endpoint.diamond_dir) || endpoint.home_directory || '';
 }
 
 function normalizeConfig(value: unknown): ConfigEntry[] {
@@ -149,9 +158,11 @@ export function EndpointSettingsPanel({
 }: EndpointSettingsPanelProps) {
   const pathInputId = `diamond-work-path-${endpoint.endpoint_uuid}`;
   const settingsPanelId = `endpoint-settings-panel-${endpoint.endpoint_uuid}`;
+  const accountsListId = `slurm-accounts-${endpoint.endpoint_uuid}`;
+  const partitionsListId = `slurm-partitions-${endpoint.endpoint_uuid}`;
   const [isExpanded, setIsExpanded] = useState(false);
   const [savedPath, setSavedPath] = useState(toEditableWorkPath(endpoint.diamond_dir));
-  const [path, setPath] = useState(toEditableWorkPath(endpoint.diamond_dir));
+  const [path, setPath] = useState(initialWorkPath(endpoint));
   const [isSavingPath, setIsSavingPath] = useState(false);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
@@ -166,6 +177,15 @@ export function EndpointSettingsPanel({
     setSavedPath(toEditableWorkPath(endpoint.diamond_dir));
     setPath(toEditableWorkPath(endpoint.diamond_dir));
   }, [endpoint.diamond_dir]);
+
+  // Fill in the home directory only while the field is empty, so a path being
+  // typed is never overwritten when the metadata arrives.
+  useEffect(() => {
+    if (!endpoint.diamond_dir && endpoint.home_directory) {
+      const homeDirectory = endpoint.home_directory;
+      setPath((current) => current || homeDirectory);
+    }
+  }, [endpoint.diamond_dir, endpoint.home_directory]);
 
   useEffect(() => {
     setHasLoadedConfig(false);
@@ -248,6 +268,10 @@ export function EndpointSettingsPanel({
 
   const normalizedPath = path.trim().replace(/\/diamond\/?$/, '');
   const pathHasChanges = normalizedPath !== savedPath;
+  const isHomeDefault =
+    !savedPath &&
+    !!endpoint.home_directory &&
+    normalizedPath === endpoint.home_directory;
   const configHasChanges = getSignature(entries) !== getSignature(savedEntries);
   const isBusy = isSavingPath || isSavingConfig;
   const configSummary =
@@ -291,6 +315,25 @@ export function EndpointSettingsPanel({
     setEntries([]);
   };
 
+  const slurmListId = (key: string) => {
+    const normalizedKey = key.trim().toLowerCase();
+
+    if (normalizedKey === 'account') {
+      return accountsListId;
+    }
+
+    if (normalizedKey === 'partition') {
+      return partitionsListId;
+    }
+
+    return undefined;
+  };
+
+  // Slurm suggestions come from the endpoint list (DB values) and are updated
+  // by the card's Refresh endpoint button.
+  const accountOptions = endpoint.accounts || [];
+  const partitionOptions = endpoint.partitions || [];
+
   const handleSavePath = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
@@ -310,20 +353,30 @@ export function EndpointSettingsPanel({
     try {
       setIsSavingPath(true);
 
-      const response = await fetch('/api/set_diamond_work_path', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          endpoint_uuid: endpoint.endpoint_uuid,
-          diamond_work_path: normalizedPath
+      const response = await followFlowRun(
+        await fetch('/api/set_diamond_work_path', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            endpoint_uuid: endpoint.endpoint_uuid,
+            diamond_work_path: normalizedPath
+          }),
+          credentials: 'include'
         }),
-        credentials: 'include'
-      });
+        (flowRunId) =>
+          `/api/set_diamond_work_path/${endpoint.endpoint_uuid}/${flowRunId}`
+      );
 
       if (!response.ok) {
-        throw new Error('Failed to save diamond directory');
+        const errorBody = (await response.json().catch(() => null)) as {
+          error?: string;
+          reason?: string;
+        } | null;
+        throw new Error(
+          errorBody?.error || errorBody?.reason || 'Failed to save work path.'
+        );
       }
 
       setSavedPath(normalizedPath);
@@ -337,7 +390,10 @@ export function EndpointSettingsPanel({
       console.error('Error saving diamond directory:', error);
       toast({
         title: 'Error',
-        description: 'Failed to save work path. Please try again.',
+        description:
+          error instanceof Error
+            ? error.message
+            : 'Failed to save work path. Please try again.',
         variant: 'destructive'
       });
     } finally {
@@ -473,6 +529,16 @@ export function EndpointSettingsPanel({
         )}
       >
         <div className="overflow-hidden">
+          <datalist id={accountsListId}>
+            {accountOptions.map((account) => (
+              <option key={account} value={account} />
+            ))}
+          </datalist>
+          <datalist id={partitionsListId}>
+            {partitionOptions.map((partition) => (
+              <option key={partition} value={partition} />
+            ))}
+          </datalist>
           <div
             className={cn(
               'transition-transform duration-300 ease-out',
@@ -495,7 +561,7 @@ export function EndpointSettingsPanel({
                     Diamond Work Path
                   </label>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Base directory
+                    {isHomeDefault ? 'Home directory (unsaved)' : 'Base directory'}
                   </p>
                 </div>
               </div>
@@ -674,6 +740,7 @@ export function EndpointSettingsPanel({
                             }
                             aria-label={`Config value ${index + 1}`}
                             placeholder={index === 0 ? 'bcrc-delta-cpu' : 'value'}
+                            list={slurmListId(entry.key)}
                             disabled={isBusy}
                             className="h-9 border-slate-200/80 bg-white/80 text-xs dark:border-slate-700/80 dark:bg-slate-900/70"
                           />

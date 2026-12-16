@@ -11,6 +11,9 @@ interface Endpoint {
   endpoint_name: string;
   is_managed: boolean;
   diamond_dir?: string;
+  home_directory?: string | null;
+  accounts?: string[];
+  partitions?: string[];
 }
 
 interface EndpointDetail {

@@ -9,12 +9,16 @@ import { ManagedEndpointCard } from './managed-endpoint-card';
 import { AvailableEndpointCard } from './available-endpoint-card';
 import { EmptyState } from './empty-state';
 import { Loader2 } from 'lucide-react';
+import { followFlowRun } from '@/lib/flow-polling';
 
 interface Endpoint {
   endpoint_uuid: string;
   endpoint_name: string;
   is_managed: boolean;
   diamond_dir?: string;
+  home_directory?: string | null;
+  accounts?: string[];
+  partitions?: string[];
 }
 
 interface EndpointDetail {
@@ -23,6 +27,9 @@ interface EndpointDetail {
   endpoint_host: string;
   endpoint_status: string;
   diamond_dir: string;
+  home_directory?: string | null;
+  accounts?: string[] | null;
+  partitions?: string[] | null;
   is_managed?: boolean;
 }
 
@@ -59,7 +66,7 @@ export function EndpointsContent() {
     EndpointDetail[]
   > => {
     try {
-      const detailsResponse = await fetch('/api/list_all_endpoints', {
+      const detailsResponse = await fetch('/api/list_endpoint_details', {
         credentials: 'include'
       });
       if (!detailsResponse.ok) {
@@ -89,8 +96,8 @@ export function EndpointsContent() {
       }
       const data = (await response.json()) as EndpointOverviewResponse;
       const details = await fetchEndpointDetails();
-      const diamondDirs = new Map(
-        details.map((detail) => [detail.endpoint_uuid, detail.diamond_dir])
+      const detailsByUuid = new Map(
+        details.map((detail) => [detail.endpoint_uuid, detail])
       );
 
       setEndpoints(
@@ -98,7 +105,10 @@ export function EndpointsContent() {
           endpoint_uuid: uuid,
           endpoint_name: info.name,
           is_managed: info.is_managed,
-          diamond_dir: diamondDirs.get(uuid) || ''
+          diamond_dir: detailsByUuid.get(uuid)?.diamond_dir || '',
+          home_directory: detailsByUuid.get(uuid)?.home_directory ?? null,
+          accounts: detailsByUuid.get(uuid)?.accounts || [],
+          partitions: detailsByUuid.get(uuid)?.partitions || []
         }))
       );
     } catch (error) {
@@ -127,24 +137,70 @@ export function EndpointsContent() {
       setDataPrepMessage(`Preparing ${endpoint.endpoint_name}...`);
 
       try {
-        const loadResponse = await fetch('/api/load_accounts_partitions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          credentials: 'include',
-          body: JSON.stringify({ endpoint_uuid: endpoint.endpoint_uuid })
-        });
+        const loadResponse = await followFlowRun(
+          await fetch('/api/load_accounts_partitions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            credentials: 'include',
+            body: JSON.stringify({ endpoint_uuid: endpoint.endpoint_uuid })
+          }),
+          (flowRunId) =>
+            `/api/load_accounts_partitions/${endpoint.endpoint_uuid}/${flowRunId}`,
+          {
+            onPending: () =>
+              setDataPrepMessage(
+                `Waiting for ${endpoint.endpoint_name} to respond. This can take a few minutes while the endpoint starts...`
+              )
+          }
+        );
 
         if (!loadResponse.ok) {
-          throw new Error('Failed to load endpoint metadata');
+          // Flow errors (missing consent, timeout) carry a readable reason.
+          const errorBody = (await loadResponse.json().catch(() => null)) as {
+            reason?: string;
+          } | null;
+          throw new Error(errorBody?.reason || 'Failed to load endpoint metadata');
         }
+
+        const {
+          home_directory,
+          diamond_dir,
+          account_list,
+          partition_list
+        } = (await loadResponse.json()) as {
+          home_directory?: string | null;
+          diamond_dir?: string | null;
+          account_list?: string[];
+          partition_list?: string[];
+        };
+        // The backend defaults the work path to the home directory when none
+        // is set; show it without re-fetching the endpoint list. The accounts
+        // and partitions feed the settings panel's config suggestions.
+        setEndpoints((prev) =>
+          prev.map((item) =>
+            item.endpoint_uuid === endpoint.endpoint_uuid
+              ? {
+                  ...item,
+                  home_directory: home_directory ?? item.home_directory,
+                  diamond_dir: diamond_dir || item.diamond_dir,
+                  accounts: account_list ?? item.accounts,
+                  partitions: partition_list ?? item.partitions
+                }
+              : item
+          )
+        );
       } catch (error) {
         console.error(
           `Failed to prepare endpoint ${endpoint.endpoint_name}`,
           error
         );
-        const message = `Failed to prepare: ${endpoint.endpoint_name}`;
+        const reason =
+          error instanceof Error && error.message !== 'Failed to load endpoint metadata'
+            ? ` (${error.message})`
+            : '';
+        const message = `Failed to prepare: ${endpoint.endpoint_name}${reason}`;
         setDataPrepStatus('error');
         setDataPrepMessage(message);
         return { success: false, message };

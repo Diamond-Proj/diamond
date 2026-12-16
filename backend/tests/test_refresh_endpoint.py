@@ -146,3 +146,26 @@ def test_route_returns_500_when_globus_fails(test_db, client, refresh_identity):
     assert response.status_code == 500, response.get_json()
     assert response.get_json()["code"] == "INTERNAL_ERROR"
     assert _status(test_db, refresh_identity, endpoint_uuid) == "offline"
+
+
+def test_list_endpoint_details_returns_saved_metadata(
+    test_db, client, refresh_identity
+):
+    endpoint_uuid = str(uuid.uuid4())
+    test_db.save_endpoint(
+        refresh_identity, "EP", "host", endpoint_uuid, "online", is_managed=True
+    )
+    test_db.save_home_directory(refresh_identity, endpoint_uuid, "/u/alice")
+    test_db.save_accounts(refresh_identity, endpoint_uuid, ["acct"])
+    test_db.save_partition(refresh_identity, endpoint_uuid, ["cpu"])
+
+    response = client.get("/api/list_endpoint_details")
+
+    assert response.status_code == 200, response.get_json()
+    endpoint = next(
+        ep for ep in response.get_json() if ep["endpoint_uuid"] == endpoint_uuid
+    )
+    assert endpoint["home_directory"] == "/u/alice"
+    assert endpoint["diamond_dir"] == ""
+    assert endpoint["accounts"] == ["acct"]
+    assert endpoint["partitions"] == ["cpu"]

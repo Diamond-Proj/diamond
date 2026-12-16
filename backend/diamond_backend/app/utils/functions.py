@@ -1,136 +1,6 @@
 # Globus compute helper functions
 from globus_compute_sdk import ShellFunction
 
-_GET_MACHINE_METADATA_CMD = r"""
-set -euo pipefail
-PYTHON_CMD="$(command -v python3 || command -v python || true)"
-if [ -z "$PYTHON_CMD" ]; then
-  cat <<'JSON'
-{"error": "No python interpreter found on endpoint.", "batch_system": null, "partitions": [], "accounts": [], "home_directory": null, "python": null}
-JSON
-  exit 0
-fi
-
-"$PYTHON_CMD" <<'PYTHON'
-import json
-import os
-import shutil
-import subprocess
-import sys
-import getpass
-
-
-def _env_with_user():
-    env = os.environ.copy()
-    if not env.get("USER"):
-        try:
-            env["USER"] = getpass.getuser()
-        except Exception:
-            pass
-    return env
-
-
-def run_command(cmd):
-    shell = isinstance(cmd, str)
-    env = _env_with_user()
-    try:
-        kwargs = dict(
-            shell=shell,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
-        # Py3.7+: 'text', Py3.6: 'universal_newlines'
-        if sys.version_info >= (3, 7):
-            kwargs["text"] = True
-        else:
-            kwargs["universal_newlines"] = True
-        result = subprocess.run(cmd, **kwargs)
-        return {
-            "stdout": (result.stdout or "").strip(),
-            "stderr": (result.stderr or "").strip(),
-            "returncode": result.returncode,
-        }
-    except Exception as exc:
-        return {"stdout": "", "stderr": str(exc), "returncode": -1}
-
-
-batch_system = None
-partitions = []
-partition_error = None
-
-if shutil.which("sinfo"):
-    batch_system = "slurm"
-    # Get partition names; remove trailing '*' (default partition marker), dedupe, keep order
-    sinfo_result = run_command('sinfo -h -o "%P"')
-    if sinfo_result["returncode"] == 0:
-        seen = set()
-        for line in (sinfo_result["stdout"] or "").splitlines():
-            p = line.strip()
-            if not p:
-                continue
-            p = p.rstrip("*")
-            if p and p not in seen:
-                seen.add(p)
-                partitions.append(p)
-    else:
-        partition_error = sinfo_result["stderr"] or sinfo_result["stdout"]
-elif shutil.which("qstat"):
-    batch_system = "pbs"
-elif shutil.which("bqueues"):
-    batch_system = "lsf"
-else:
-    batch_system = "unknown"
-
-accounts = []
-accounts_error = None
-
-def try_sacctmgr(cmds):
-    last_err = None
-    for c in cmds:
-        r = run_command(c)
-        if r["returncode"] == 0 and r["stdout"]:
-            lines = [x.strip() for x in r["stdout"].splitlines() if x.strip()]
-            return lines, None
-        last_err = r["stderr"] or r["stdout"] or f"exit {r['returncode']}"
-    return [], last_err
-
-if shutil.which("sacctmgr"):
-    cmds = [
-        # Your original:
-        "sacctmgr show associations --noheader -P user=$USER format=Account",
-        # Common minimal form:
-        "sacctmgr -n -p show associations user=$USER format=Account",
-        # Older/alternate syntax with 'where':
-        "sacctmgr -n -p show associations where user=$USER format=Account",
-    ]
-    accounts, accounts_error = try_sacctmgr(cmds)
-else:
-    accounts_error = "sacctmgr command not available"
-
-python_info = {
-    "executable": sys.executable,
-    "version": sys.version,
-    "path_entries": sys.path,
-}
-
-home_directory = os.path.expanduser("~")
-
-metadata = {
-    "batch_system": batch_system,
-    "partitions": partitions,
-    "partition_error": partition_error,
-    "accounts": accounts,
-    "accounts_error": accounts_error,
-    "home_directory": home_directory,
-    "python": python_info,
-}
-
-print(json.dumps(metadata))
-PYTHON
-"""
-
 
 def _escape_shell_braces(cmd: str) -> str:
     return cmd.replace("{", "{{").replace("}", "}}")
@@ -194,6 +64,38 @@ def get_user_slurm_info(**_params):
     }
 
 
+def setup_diamond_dir(**params):
+    """Create the diamond, logs and images dirs under a writable work path.
+
+    Runs on the endpoint through the run_function flow, so it stays
+    self-contained (stdlib imports only). Returns the created diamond dir, or
+    an error if the work path does not exist or is not writable.
+    """
+    import os
+
+    work_path = os.path.expanduser(os.path.expandvars(params["diamond_work_path"]))
+    if not (os.path.isdir(work_path) and os.access(work_path, os.W_OK)):
+        return {
+            "diamond_dir": None,
+            "error": f"{work_path} does not exist or is not writable",
+        }
+
+    if os.path.basename(os.path.normpath(work_path)) == "diamond":
+        diamond_dir = work_path
+    else:
+        diamond_dir = os.path.join(work_path, "diamond")
+    try:
+        for path in (
+            diamond_dir,
+            os.path.join(diamond_dir, "logs"),
+            os.path.join(diamond_dir, "images"),
+        ):
+            os.makedirs(path, exist_ok=True)
+    except OSError as e:
+        return {"diamond_dir": None, "error": str(e)}
+    return {"diamond_dir": diamond_dir, "error": None}
+
+
 def submit_slurm_job(**params):
     import os
     import subprocess
@@ -215,11 +117,6 @@ def submit_slurm_job(**params):
     return result.stdout
 
 
-get_machine_metadata = _make_shell_function(
-    _escape_shell_braces(_GET_MACHINE_METADATA_CMD)
-)
-
-
 get_partitions = _make_shell_function('sinfo -h -o "%P"')
 
 
@@ -233,15 +130,6 @@ get_container_status = _make_shell_function('squeue --name={name} -h -o "%T"')
 
 fetch_task_status = _make_shell_function(
     "sacct -j {batch_job_id} -o State -n | head -n 1"
-)
-
-check_diamond_work_path = _make_shell_function(
-    "if [ -d {diamond_work_path} ] && [ -w {diamond_work_path} ]; then echo 1; else echo 0; fi"
-)
-
-
-create_diamond_dir = _make_shell_function(
-    "mkdir -p {diamond_dir} && mkdir -p {diamond_log_dir} && mkdir -p {diamond_image_dir}"
 )
 
 
